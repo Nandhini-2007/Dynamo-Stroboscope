@@ -111,6 +111,11 @@ const movingPlatforms = [
 // Moving high-voltage hazards (active in Sector 02+)
 const movingHazards = [];
 
+// Electrical sparks & falling machinery parts
+const sparks = [];
+const fallingParts = [];
+let fallingPartTimer = 4.0;
+
 // Multi-step puzzle state
 const puzzle = {
   step: 1,
@@ -947,9 +952,10 @@ function updatePlayer(dt) {
         }
       }
 
-      // Moving platforms collision (with carry)
+      // Moving platforms collision (with carry, skipped during temporary failure)
       if (!player.onGround) {
         for (const mp of movingPlatforms) {
+          if (mp.offlineTimer > 0) continue;
           const withinX =
             player.x + player.width > mp.x + 4 && player.x < mp.x + mp.w - 4;
           if (withinX && prevBottom <= mp.y + 8 && newBottom >= mp.y) {
@@ -1324,6 +1330,16 @@ function drawMovingPlatforms(context) {
   const isDestabilized = torqueSpike.activeTimer > 0;
   for (const mp of movingPlatforms) {
     context.save();
+    if (mp.offlineTimer > 0) {
+      // Temporary platform failure: dashed red outline
+      context.strokeStyle = "rgba(239, 68, 68, 0.55)";
+      context.setLineDash([6, 6]);
+      context.lineWidth = 2;
+      context.strokeRect(mp.x, mp.y, mp.w, mp.h);
+      context.restore();
+      continue;
+    }
+
     if (isDestabilized) {
       // Visual jitter during backspin torque spike
       context.translate(0, Math.sin(game.elapsedTime * 45 + mp.phase) * 2.5);
@@ -1340,6 +1356,88 @@ function drawMovingPlatforms(context) {
     context.fillRect(mp.x + 6, mp.y + mp.h - 4, 12, 3);
     context.fillRect(mp.x + mp.w - 18, mp.y + mp.h - 4, 12, 3);
 
+    context.restore();
+  }
+}
+
+function updateSparks(dt) {
+  // Emit electrical sparks from generator coils or torque spikes
+  if (Math.random() < (torqueSpike.activeTimer > 0 ? 0.45 : 0.12)) {
+    const sx = 550 + Math.random() * 180;
+    const sy = 150 + Math.random() * 40;
+    sparks.push({
+      x: sx,
+      y: sy,
+      vx: (Math.random() - 0.5) * 180,
+      vy: (Math.random() - 0.2) * 140,
+      life: 0.4 + Math.random() * 0.35,
+    });
+  }
+
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.vy += 400 * dt;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.life -= dt;
+    if (s.life <= 0) sparks.splice(i, 1);
+  }
+}
+
+function drawSparks(context) {
+  context.save();
+  for (const s of sparks) {
+    context.fillStyle = s.life > 0.25 ? "#fef08a" : "#38bdf8";
+    context.fillRect(s.x, s.y, 3, 3);
+  }
+  context.restore();
+}
+
+function updateFallingParts(dt) {
+  fallingPartTimer -= dt;
+  if (fallingPartTimer <= 0) {
+    fallingParts.push({
+      x: 120 + Math.random() * (CONFIG.LOGICAL_WIDTH - 240),
+      y: -16,
+      vy: 140 + Math.random() * 120,
+      r: 10,
+      rot: 0,
+    });
+    fallingPartTimer = Math.max(1.8, 4.5 - game.selectedLevel * 0.8);
+  }
+
+  for (let i = fallingParts.length - 1; i >= 0; i--) {
+    const fp = fallingParts[i];
+    fp.vy += 420 * dt;
+    fp.y += fp.vy * dt;
+    fp.rot += 5 * dt;
+
+    if (
+      game.state === GAME_STATES.PLAYING &&
+      player.knockbackTimer <= 0 &&
+      circleIntersectsRect(fp.x, fp.y, fp.r, player.x, player.y, player.width, player.height)
+    ) {
+      applyKnockback(fp.x, fp.y, 320, -280, "⚠ FALLING DEBRIS!");
+      fallingParts.splice(i, 1);
+      continue;
+    }
+
+    if (fp.y > CONFIG.LOGICAL_HEIGHT + 20) {
+      fallingParts.splice(i, 1);
+    }
+  }
+}
+
+function drawFallingParts(context) {
+  for (const fp of fallingParts) {
+    context.save();
+    context.translate(fp.x, fp.y);
+    context.rotate(fp.rot);
+    context.fillStyle = "#475569";
+    context.strokeStyle = "#f59e0b";
+    context.lineWidth = 2;
+    context.fillRect(-fp.r, -fp.r * 0.6, fp.r * 2, fp.r * 1.2);
+    context.strokeRect(-fp.r, -fp.r * 0.6, fp.r * 2, fp.r * 1.2);
     context.restore();
   }
 }
@@ -1385,6 +1483,12 @@ function drawMovingHazards(context) {
 function updateMovingPlatforms(dt, time) {
   const destabilizeSpeed = torqueSpike.activeTimer > 0 ? 1.85 : 1.0;
   for (const mp of movingPlatforms) {
+    if (mp.offlineTimer > 0) {
+      mp.offlineTimer = Math.max(0, mp.offlineTimer - dt);
+    } else if (torqueSpike.activeTimer > 0 && Math.random() < 0.008) {
+      mp.offlineTimer = 1.8;
+    }
+
     const prevX = mp.x;
     const prevY = mp.y;
     mp.phase += mp.speed * destabilizeSpeed * dt;
@@ -1727,6 +1831,8 @@ function update(dt) {
   updateWind(dt);
   updateMovingPlatforms(dt, game.elapsedTime);
   updateMovingHazards(dt);
+  updateSparks(dt);
+  updateFallingParts(dt);
   updateMachinery(dt, speedMultiplier);
 
   if (game.state === GAME_STATES.PLAYING) {
@@ -1766,6 +1872,8 @@ function render(context) {
   drawBlockedPassages(context);
   drawMovingPlatforms(context);
   drawMovingHazards(context);
+  drawFallingParts(context);
+  drawSparks(context);
   drawTokens(context);
   drawWindEffects(context, game.elapsedTime);
   drawWarningLights(context, game.elapsedTime);
