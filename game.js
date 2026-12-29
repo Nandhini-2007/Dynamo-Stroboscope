@@ -6,6 +6,7 @@ const CONFIG = {
   LOGICAL_WIDTH: 1280,
   LOGICAL_HEIGHT: 720,
   MAX_DELTA_TIME: 0.05,
+  MAX_DEVICE_PIXEL_RATIO: 2,
   BACKGROUND_COLOR: "#0d1118",
   ACCENT_CYAN: "#38bdf8",
   ACCENT_AMBER: "#f59e0b",
@@ -40,6 +41,10 @@ const game = {
   machineryPower: 0, // 0..100% activated by collecting tokens
   dpr: window.devicePixelRatio || 1,
 };
+const backgroundCanvas = document.createElement("canvas");
+backgroundCanvas.width = CONFIG.LOGICAL_WIDTH;
+backgroundCanvas.height = CONFIG.LOGICAL_HEIGHT;
+const backgroundContext = backgroundCanvas.getContext("2d");
 
 // Background turbines & rotating machinery
 const turbines = [
@@ -151,7 +156,14 @@ const tokens = [
   { x: 960, y: 524, vx: 0, vy: 0, r: 9, collected: false, lost: false, onGround: true },
 ];
 
+const machineryStartAngles = {
+  turbines: turbines.map((turbine) => turbine.angle),
+  gears: gearTrains.map((train) => train.gears.map((gear) => gear.angle)),
+  flywheels: flywheels.map((wheel) => wheel.angle),
+};
+
 const keys = {};
+const justPressed = {};
 
 // Multiple independently controlled stroboscope assemblies (Nodes A, B, C)
 const strobeNodes = [
@@ -188,6 +200,7 @@ const player = {
   facing: 1,
   onGround: false,
   isClimbing: false,
+  ridingPlatform: null,
   knockbackTimer: 0,
   health: 100,
   maxHealth: 100,
@@ -225,14 +238,30 @@ function setGameState(newState) {
   if (!Object.values(GAME_STATES).includes(newState)) {
     return;
   }
+  if (newState !== GAME_STATES.PLAYING) {
+    clearInputState();
+  }
   game.state = newState;
 
   if (newState === GAME_STATES.MENU) {
     menuOverlay.classList.remove("hidden");
+    strobe.freezeTimer = 0;
+    strobeNodes.forEach((node) => {
+      node.freezeTimer = 0;
+    });
   } else {
     menuOverlay.classList.add("hidden");
   }
   updateAmbience();
+}
+
+function clearInputState() {
+  for (const code in keys) {
+    keys[code] = false;
+  }
+  for (const code in justPressed) {
+    justPressed[code] = false;
+  }
 }
 
 function updateSoundUI() {
@@ -375,8 +404,9 @@ function loadLevel(level) {
   }
 }
 
-btnStart.addEventListener("click", () => {
+function startOperation() {
   ensureAudio();
+  clearInputState();
   loadLevel(game.selectedLevel);
   game.elapsedTime = 0;
   game.tokensCollected = 0;
@@ -387,16 +417,74 @@ btnStart.addEventListener("click", () => {
   player.vx = 0;
   player.vy = 0;
   player.isClimbing = false;
+  player.onGround = true;
+  player.ridingPlatform = null;
   player.knockbackTimer = 0;
   player.health = player.maxHealth;
+  player.facing = 1;
+  player.state = "IDLE";
+  player.animTime = 0;
+  screenShake.intensity = 0;
+
+  turbines.forEach((turbine, index) => {
+    turbine.angle = machineryStartAngles.turbines[index];
+  });
+  gearTrains.forEach((train, trainIndex) => {
+    train.gears.forEach((gear, gearIndex) => {
+      gear.angle = machineryStartAngles.gears[trainIndex][gearIndex];
+    });
+  });
+  flywheels.forEach((wheel, index) => {
+    wheel.angle = machineryStartAngles.flywheels[index];
+  });
+  strobe.shutterAngle = 0;
+  strobe.shutterSpeed = 2.5;
+  strobe.flashAlpha = 0;
+  strobe.freezeTimer = 0;
+  strobe.cooldown = 0;
+  strobe.maxCooldown = 0.8;
+  strobe.surgeTimer = 0;
+  strobe.feedbackText = "";
+  strobe.feedbackTimer = 0;
+  strobeNodes.forEach((node, index) => {
+    node.shutterAngle = [0, 1.1, 2.2][index];
+    node.freezeTimer = 0;
+    node.cooldown = 0;
+    node.maxCooldown = 0.8;
+  });
+  torqueSpike.timer = 7;
+  torqueSpike.activeTimer = 0;
+  wind.timer = 3.5;
+  wind.activeTimer = 0;
+  wind.direction = 1;
+  wind.intensityLevel = "CALM";
+  wind.targetForce = 0;
+  wind.currentForce = 0;
+  fallingParts.length = 0;
+  fallingPartTimer = 4;
+  sparks.length = 0;
+  movingPlatforms.forEach((platform, index) => {
+    platform.phase = [0, 1.2, 3.1][index];
+    platform.x = platform.baseX;
+    platform.y = platform.baseY;
+    platform.dx = 0;
+    platform.dy = 0;
+    platform.offlineTimer = 0;
+  });
+
   puzzle.step = 1;
   puzzle.completed = false;
   for (const p of blockedPassages) p.unlocked = false;
-  const startPositions = [
+  const startPositions = game.selectedLevel === 1 ? [
     { x: 140, y: 204 },
     { x: 1050, y: 204 },
     { x: 640, y: 554 },
     { x: 960, y: 524 },
+  ] : [
+    { x: 140, y: 204 },
+    { x: 1050, y: 204 },
+    { x: 250, y: 524 },
+    { x: 1080, y: 524 },
   ];
   tokens.forEach((t, i) => {
     t.x = startPositions[i].x;
@@ -408,6 +496,10 @@ btnStart.addEventListener("click", () => {
     t.onGround = true;
   });
   setGameState(GAME_STATES.PLAYING);
+}
+
+btnStart.addEventListener("click", () => {
+  startOperation();
 });
 
 btnLevels.addEventListener("click", () => {
@@ -447,7 +539,7 @@ volumeSlider.addEventListener("input", (event) => {
 // ============================================================================
 
 function resizeCanvas() {
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, CONFIG.MAX_DEVICE_PIXEL_RATIO);
   game.dpr = dpr;
 
   const viewportWidth = window.innerWidth;
@@ -469,8 +561,8 @@ function resizeCanvas() {
   canvas.style.width = `${Math.floor(displayWidth)}px`;
   canvas.style.height = `${Math.floor(displayHeight)}px`;
 
-  canvas.width = Math.floor(CONFIG.LOGICAL_WIDTH * dpr);
-  canvas.height = Math.floor(CONFIG.LOGICAL_HEIGHT * dpr);
+  canvas.width = Math.round(CONFIG.LOGICAL_WIDTH * dpr);
+  canvas.height = Math.round(CONFIG.LOGICAL_HEIGHT * dpr);
 }
 
 function isGearSafeForBoarding(gear) {
@@ -630,38 +722,44 @@ function triggerStrobeFlash() {
   }
 }
 
-function triggerStrobeFlash() {
-
-canvas.addEventListener("mousedown", (event) => {
+canvas.addEventListener("pointerdown", (event) => {
   if (event.button === 0 && game.state === GAME_STATES.PLAYING) {
     triggerStrobeFlash();
   }
 });
 
 window.addEventListener("keydown", (event) => {
+  if (game.state === GAME_STATES.PLAYING && ["Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.code)) {
+    event.preventDefault();
+  }
   keys[event.code] = true;
+  if (!event.repeat) {
+    justPressed[event.code] = true;
+  }
 
-  if (event.code === "KeyF" && game.state === GAME_STATES.PLAYING) {
+  if (!event.repeat && event.code === "KeyF" && game.state === GAME_STATES.PLAYING) {
     triggerStrobeFlash();
-  } else if (event.code === "Digit1" && game.state === GAME_STATES.PLAYING) {
+  } else if (!event.repeat && event.code === "Digit1" && game.state === GAME_STATES.PLAYING) {
     triggerNodeFlash(0);
-  } else if (event.code === "Digit2" && game.state === GAME_STATES.PLAYING) {
+  } else if (!event.repeat && event.code === "Digit2" && game.state === GAME_STATES.PLAYING) {
     triggerNodeFlash(1);
-  } else if (event.code === "Digit3" && game.state === GAME_STATES.PLAYING) {
+  } else if (!event.repeat && event.code === "Digit3" && game.state === GAME_STATES.PLAYING) {
     triggerNodeFlash(2);
   } else if (event.code === "KeyQ" && game.state === GAME_STATES.PLAYING) {
     strobe.shutterSpeed = Math.max(0.5, strobe.shutterSpeed - 0.5);
   } else if (event.code === "KeyE" && game.state === GAME_STATES.PLAYING) {
     strobe.shutterSpeed = Math.min(6.0, strobe.shutterSpeed + 0.5);
-  } else if (event.code === "Space" && game.state === GAME_STATES.GAME_OVER) {
-    setGameState(GAME_STATES.PLAYING);
-  } else if (event.code === "KeyP" || event.code === "Escape") {
+  } else if (!event.repeat && (event.code === "Space" || event.code === "Enter" || event.code === "KeyR") &&
+    (game.state === GAME_STATES.GAME_OVER || game.state === GAME_STATES.VICTORY)) {
+    startOperation();
+  } else if (!event.repeat && (event.code === "KeyP" || event.code === "Escape")) {
     if (game.state === GAME_STATES.PLAYING) {
       setGameState(GAME_STATES.PAUSED);
     } else if (game.state === GAME_STATES.PAUSED) {
       setGameState(GAME_STATES.PLAYING);
     }
-  } else if (event.code === "KeyM" && game.state === GAME_STATES.PAUSED) {
+  } else if (!event.repeat && event.code === "KeyM" &&
+    (game.state === GAME_STATES.PAUSED || game.state === GAME_STATES.GAME_OVER || game.state === GAME_STATES.VICTORY)) {
     setGameState(GAME_STATES.MENU);
   }
 });
@@ -671,6 +769,7 @@ window.addEventListener("keyup", (event) => {
 });
 
 window.addEventListener("resize", resizeCanvas);
+window.addEventListener("blur", clearInputState);
 
 // ============================================================================
 // Rendering Helpers (Hydroelectric Turbine Pit)
@@ -957,6 +1056,7 @@ function applyKnockback(fromX, fromY, forceX = 360, forceY = -320, message = "�
   player.vy = forceY;
   player.onGround = false;
   player.isClimbing = false;
+  player.ridingPlatform = null;
   player.knockbackTimer = 0.35;
   player.health = Math.max(0, player.health - 20);
   screenShake.intensity = 10;
@@ -988,7 +1088,23 @@ function updatePlayer(dt) {
   const moveRight = keys["ArrowRight"] || keys["KeyD"];
   const moveUp = keys["ArrowUp"] || keys["KeyW"];
   const moveDown = keys["ArrowDown"] || keys["KeyS"];
-  const jumpPressed = keys["Space"] || keys["ArrowUp"] || keys["KeyW"];
+  const jumpPressed = justPressed["Space"] || justPressed["ArrowUp"] || justPressed["KeyW"];
+
+  if (player.ridingPlatform) {
+    const platform = player.ridingPlatform;
+    const previousLeft = platform.x - platform.dx;
+    if (
+      platform.offlineTimer > 0 ||
+      player.x + player.width <= previousLeft + 4 ||
+      player.x >= previousLeft + platform.w - 4
+    ) {
+      player.ridingPlatform = null;
+      player.onGround = false;
+    } else {
+      player.x += platform.dx;
+      player.y += platform.dy;
+    }
+  }
 
   if (player.knockbackTimer > 0) {
     player.knockbackTimer = Math.max(0, player.knockbackTimer - dt);
@@ -1045,6 +1161,7 @@ function updatePlayer(dt) {
     if (jumpPressed && player.onGround) {
       player.vy = player.jumpForce;
       player.onGround = false;
+      player.ridingPlatform = null;
     }
 
     // Gravity & falling
@@ -1066,6 +1183,7 @@ function updatePlayer(dt) {
           player.y = plat.y - player.height;
           player.vy = 0;
           player.onGround = true;
+          player.ridingPlatform = null;
           break;
         }
       }
@@ -1078,9 +1196,9 @@ function updatePlayer(dt) {
             player.x + player.width > mp.x + 4 && player.x < mp.x + mp.w - 4;
           if (withinX && prevBottom <= mp.y + 8 && newBottom >= mp.y) {
             player.y = mp.y - player.height;
-            player.x += mp.dx;
             player.vy = 0;
             player.onGround = true;
+            player.ridingPlatform = mp;
             break;
           }
         }
@@ -1099,6 +1217,7 @@ function updatePlayer(dt) {
               player.y = topY - player.height;
               player.vy = 0;
               player.onGround = true;
+              player.ridingPlatform = null;
               break;
             }
           }
@@ -1115,6 +1234,7 @@ function updatePlayer(dt) {
               player.y = topY - player.height;
               player.vy = 0;
               player.onGround = true;
+              player.ridingPlatform = null;
               break;
             }
           }
@@ -1125,14 +1245,17 @@ function updatePlayer(dt) {
     // Tailrace water hazard: splash knock-back
     if (player.y + player.height > 585) {
       player.y = 585 - player.height;
-      applyKnockback(CONFIG.LOGICAL_WIDTH / 2, 620, 260, -480, "⚠ WATER HAZARD!");
+      if (player.knockbackTimer <= 0) {
+        applyKnockback(CONFIG.LOGICAL_WIDTH / 2, 620, 260, -480, "⚠ WATER HAZARD!");
+      }
     }
   }
 
   // Unfrozen rotating machinery hazard collision (gears, flywheels, turbines)
-  if (strobe.freezeTimer <= 0 && player.knockbackTimer <= 0 && !player.isClimbing) {
+  if (player.knockbackTimer <= 0 && !player.isClimbing) {
     let hit = false;
-    for (const train of gearTrains) {
+    for (const [trainIndex, train] of gearTrains.entries()) {
+      if (strobe.freezeTimer > 0 || strobeNodes[trainIndex].freezeTimer > 0) continue;
       for (const gear of train.gears) {
         if (circleIntersectsRect(gear.x, gear.y, gear.radius - 4, player.x, player.y, player.width, player.height)) {
           applyKnockback(gear.x, gear.y, 380, -320, "⚠ SPINNING GEAR IMPACT!");
@@ -1143,7 +1266,7 @@ function updatePlayer(dt) {
       if (hit) break;
     }
 
-    if (!hit) {
+    if (!hit && strobe.freezeTimer <= 0 && strobeNodes[2].freezeTimer <= 0) {
       for (const fw of flywheels) {
         if (circleIntersectsRect(fw.x, fw.y, fw.radius - 4, player.x, player.y, player.width, player.height)) {
           applyKnockback(fw.x, fw.y, 380, -320, "⚠ FLYWHEEL IMPACT!");
@@ -1810,6 +1933,7 @@ function updatePuzzle() {
     strobe.feedbackText = "SECTOR STABILIZED! ALL SYSTEMS ONLINE";
     strobe.feedbackColor = "#4ade80";
     strobe.feedbackTimer = 3.0;
+    setGameState(GAME_STATES.VICTORY);
   }
 }
 
@@ -1833,7 +1957,7 @@ function drawPuzzleHUD(context) {
     : puzzle.objectives[puzzle.step - 1];
   context.fillText(text, px, py + 13);
 
-  if (game.selectedLevel === 1 && !puzzle.completed) {
+  if (!puzzle.completed) {
     const hints = [
       "Hint: Climb ladder (W/S), tune shutter (Q/E), press F/Click when top notch glows cyan",
       "Hint: Ride moving platforms & grab glowing tokens before wind gusts push them off",
@@ -1954,6 +2078,15 @@ function drawProfessionalHUD(context) {
 }
 
 function update(dt) {
+  if (game.state === GAME_STATES.MENU) {
+    game.elapsedTime += dt;
+    updateMachinery(dt, 1 + (game.selectedLevel - 1) * 0.35);
+    return;
+  }
+  if (game.state !== GAME_STATES.PLAYING) {
+    return;
+  }
+
   const surgeMultiplier = strobe.surgeTimer > 0 ? 1.75 : 1;
   const speedMultiplier = (1 + (game.selectedLevel - 1) * 0.35) * surgeMultiplier;
 
@@ -1993,11 +2126,15 @@ function update(dt) {
   updateFallingParts(dt);
   updateMachinery(dt, speedMultiplier);
 
-  if (game.state === GAME_STATES.PLAYING) {
-    game.elapsedTime += dt;
-    updatePlayer(dt);
-    updateTokens(dt);
-    updatePuzzle();
+  game.elapsedTime += dt;
+  updatePlayer(dt);
+  if (game.state !== GAME_STATES.PLAYING) {
+    return;
+  }
+  updateTokens(dt);
+  updatePuzzle();
+  for (const code in justPressed) {
+    justPressed[code] = false;
   }
 }
 
@@ -2011,7 +2148,7 @@ function render(context) {
     context.translate(sx, sy);
   }
 
-  drawIndustrialBackground(context);
+  context.drawImage(backgroundCanvas, 0, 0);
   drawWaterChannels(context, game.elapsedTime);
   drawPipes(context);
   drawMechanicalPathways(context);
@@ -2086,6 +2223,10 @@ function render(context) {
       );
     } else if (game.state === GAME_STATES.PAUSED) {
       context.fillText("PAUSED — P/ESC: RESUME | M: MAIN MENU", cx, cy);
+    } else if (game.state === GAME_STATES.GAME_OVER) {
+      context.fillText("OPERATION FAILED — ENTER / R: RETRY | M: MAIN MENU", cx, cy);
+    } else if (game.state === GAME_STATES.VICTORY) {
+      context.fillText("SECTOR STABILIZED — ENTER / R: REPLAY | M: MAIN MENU", cx, cy);
     }
   }
 
@@ -2109,6 +2250,7 @@ function gameLoop(timestamp) {
 
 function init() {
   resizeCanvas();
+  drawIndustrialBackground(backgroundContext);
   updateSoundUI();
   requestAnimationFrame(gameLoop);
 }

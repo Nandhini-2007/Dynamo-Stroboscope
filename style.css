@@ -41,6 +41,7 @@ body {
   display: block;
   background-color: #0d1118;
   box-shadow: 0 0 40px rgba(0, 0, 0, 0.85);
+  touch-action: none;
 }
 
 /* ==========================================================================
@@ -147,6 +148,13 @@ body {
   border-color: var(--cyan);
   box-shadow: 0 0 16px var(--cyan-glow), inset 0 0 10px rgba(56, 189, 248, 0.12);
   transform: translateY(-1px);
+}
+
+.glow-btn:focus-visible,
+.level-card:focus-visible,
+.icon-btn:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 3px;
 }
 
 .glow-btn:active {
@@ -311,4 +319,36 @@ body {
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
+}
+
+@media (max-width: 520px), (max-height: 640px) {
+  .menu-overlay {
+    padding: 0.75rem;
+    overflow-y: auto;
+  }
+
+  .menu-panel {
+    gap: 0.85rem;
+    padding: 1rem;
+  }
+
+  .game-title {
+    font-size: 1.8rem;
+  }
+
+  .level-grid {
+    gap: 0.35rem;
+  }
+
+  .level-card {
+    padding: 0.45rem;
+  }
+
+  .level-name {
+    font-size: 0.68rem;
+  }
+
+  .level-diff {
+    font-size: 0.62rem;
+  }
 }
