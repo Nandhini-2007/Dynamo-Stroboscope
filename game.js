@@ -95,6 +95,12 @@ const ladders = [
   { x: 1030, yTop: 220, yBottom: 540, width: 32 },
 ];
 
+// Blocked passages unlocked by synchronizing gear trains
+const blockedPassages = [
+  { x: 365, y: 150, w: 16, h: 70, trainIndex: 0, unlocked: false, label: "GATE-A" },
+  { x: 840, y: 470, w: 16, h: 70, trainIndex: 1, unlocked: false, label: "GATE-B" },
+];
+
 // Moving industrial shuttle platforms
 const movingPlatforms = [
   { x: 500, y: 350, w: 120, h: 14, baseX: 500, baseY: 350, rangeX: 140, rangeY: 0, speed: 1.3, phase: 0, dx: 0, dy: 0 },
@@ -290,6 +296,70 @@ function isGearSafeForBoarding(gear) {
   return dist < 0.28; // ~16 degrees tolerance
 }
 
+function checkPassageUnlock() {
+  for (const p of blockedPassages) {
+    if (p.unlocked) continue;
+    const primaryGear = gearTrains[p.trainIndex].gears[0];
+    if (isGearSafeForBoarding(primaryGear)) {
+      p.unlocked = true;
+      strobe.feedbackText = `${p.label} UNLOCKED!`;
+      strobe.feedbackColor = "#4ade80";
+      strobe.feedbackTimer = 1.8;
+    }
+  }
+}
+
+function drawMechanicalPathways(context) {
+  // Connect flywheels to the central DYNAMO-01 generator coils
+  const coilHub = { x: 640, y: 185 };
+  context.save();
+  for (const fw of flywheels) {
+    context.strokeStyle = "#334155";
+    context.lineWidth = 6;
+    context.beginPath();
+    context.moveTo(fw.x, fw.y);
+    context.lineTo(coilHub.x, coilHub.y);
+    context.stroke();
+
+    // Animated energy pulse along pathway when machinery is powered or frozen in sync
+    const pulseColor = strobe.freezeTimer > 0 ? "#22d3ee" : "#f59e0b";
+    context.strokeStyle = pulseColor;
+    context.lineWidth = 2;
+    context.setLineDash([10, 14]);
+    context.lineDashOffset = -game.elapsedTime * 60;
+    context.beginPath();
+    context.moveTo(fw.x, fw.y);
+    context.lineTo(coilHub.x, coilHub.y);
+    context.stroke();
+    context.setLineDash([]);
+  }
+  context.restore();
+}
+
+function drawBlockedPassages(context) {
+  for (const p of blockedPassages) {
+    if (p.unlocked) continue;
+    context.save();
+    context.fillStyle = "#1e293b";
+    context.strokeStyle = "#ef4444";
+    context.lineWidth = 2;
+    context.fillRect(p.x, p.y, p.w, p.h);
+    context.strokeRect(p.x, p.y, p.w, p.h);
+
+    // Hazard bars
+    context.fillStyle = "#ef4444";
+    for (let y = p.y + 8; y < p.y + p.h - 8; y += 16) {
+      context.fillRect(p.x + 2, y, p.w - 4, 5);
+    }
+
+    context.fillStyle = "#fca5a5";
+    context.font = "bold 10px system-ui, sans-serif";
+    context.textAlign = "center";
+    context.fillText(p.label, p.x + p.w / 2, p.y - 8);
+    context.restore();
+  }
+}
+
 function getShutterSyncQuality() {
   const step = Math.PI / 2;
   const mod = ((strobe.shutterAngle % step) + step) % step;
@@ -316,6 +386,7 @@ function triggerStrobeFlash() {
     strobe.surgeTimer = 0;
     strobe.feedbackText = "SYNC: PERFECT!";
     strobe.feedbackColor = "#22d3ee";
+    checkPassageUnlock();
   } else if (quality === "GOOD") {
     strobe.flashAlpha = 0.75;
     strobe.flashColor = "186, 230, 253";
@@ -324,6 +395,7 @@ function triggerStrobeFlash() {
     strobe.cooldown = 0.8;
     strobe.feedbackText = "SYNC: GOOD";
     strobe.feedbackColor = "#38bdf8";
+    checkPassageUnlock();
   } else {
     // Incorrect timing: overload surge + longer cooldown penalty, no freeze
     strobe.flashAlpha = 0.65;
@@ -791,6 +863,17 @@ function updatePlayer(dt) {
 
   // Horizontal screen bounds
   player.x = Math.max(16, Math.min(CONFIG.LOGICAL_WIDTH - player.width - 16, player.x));
+
+  // Blocked passage collision
+  for (const p of blockedPassages) {
+    if (p.unlocked) continue;
+    const overlapY = player.y + player.height > p.y && player.y < p.y + p.h;
+    if (overlapY && player.x + player.width > p.x && player.x < p.x + p.w) {
+      if (player.vx > 0) player.x = p.x - player.width;
+      else if (player.vx < 0) player.x = p.x + p.w;
+      player.vx = 0;
+    }
+  }
 
   // Animation state
   if (player.isClimbing) {
@@ -1353,6 +1436,7 @@ function render(context) {
   drawIndustrialBackground(context);
   drawWaterChannels(context, game.elapsedTime);
   drawPipes(context);
+  drawMechanicalPathways(context);
   drawGeneratorAssembly(context);
 
   for (const train of gearTrains) {
@@ -1371,6 +1455,7 @@ function render(context) {
 
   drawLadders(context);
   drawMetalPlatforms(context);
+  drawBlockedPassages(context);
   drawMovingPlatforms(context);
   drawTokens(context);
   drawWindEffects(context, game.elapsedTime);
