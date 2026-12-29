@@ -99,10 +99,15 @@ const strobe = {
   shutterAngle: 0,
   shutterSpeed: 2.5, // rad/s, adjustable with Q / E
   flashAlpha: 0,
+  flashColor: "186, 230, 253",
   freezeTimer: 0,
   freezeDuration: 2.5,
   cooldown: 0,
-  safeAligned: false,
+  maxCooldown: 0.8,
+  surgeTimer: 0,
+  feedbackText: "",
+  feedbackColor: "#38bdf8",
+  feedbackTimer: 0,
 };
 
 const player = {
@@ -250,13 +255,51 @@ function isGearSafeForBoarding(gear) {
   return dist < 0.28; // ~16 degrees tolerance
 }
 
+function getShutterSyncQuality() {
+  const step = Math.PI / 2;
+  const mod = ((strobe.shutterAngle % step) + step) % step;
+  const dist = Math.min(mod, step - mod);
+  if (dist < 0.14) return "PERFECT";
+  if (dist < 0.30) return "GOOD";
+  return "DESYNC";
+}
+
 function triggerStrobeFlash() {
   if (game.state !== GAME_STATES.PLAYING || strobe.cooldown > 0) {
     return;
   }
-  strobe.flashAlpha = 0.85;
-  strobe.freezeTimer = strobe.freezeDuration;
-  strobe.cooldown = 0.6;
+
+  const quality = getShutterSyncQuality();
+  strobe.feedbackTimer = 1.4;
+
+  if (quality === "PERFECT") {
+    strobe.flashAlpha = 0.95;
+    strobe.flashColor = "186, 230, 253";
+    strobe.freezeTimer = 2.8;
+    strobe.maxCooldown = 0.5;
+    strobe.cooldown = 0.5;
+    strobe.surgeTimer = 0;
+    strobe.feedbackText = "SYNC: PERFECT!";
+    strobe.feedbackColor = "#22d3ee";
+  } else if (quality === "GOOD") {
+    strobe.flashAlpha = 0.75;
+    strobe.flashColor = "186, 230, 253";
+    strobe.freezeTimer = 2.0;
+    strobe.maxCooldown = 0.8;
+    strobe.cooldown = 0.8;
+    strobe.feedbackText = "SYNC: GOOD";
+    strobe.feedbackColor = "#38bdf8";
+  } else {
+    // Incorrect timing: overload surge + longer cooldown penalty, no freeze
+    strobe.flashAlpha = 0.65;
+    strobe.flashColor = "239, 68, 68";
+    strobe.freezeTimer = 0;
+    strobe.maxCooldown = 1.8;
+    strobe.cooldown = 1.8;
+    strobe.surgeTimer = 2.5;
+    strobe.feedbackText = "DESYNC! OVERLOAD SURGE";
+    strobe.feedbackColor = "#ef4444";
+  }
 }
 
 canvas.addEventListener("mousedown", (event) => {
@@ -883,28 +926,69 @@ function drawShutterDisc(context) {
     context.restore();
   }
 
+  // Alignment target notch at top of housing
+  const syncNow = getShutterSyncQuality();
+  context.fillStyle = syncNow === "PERFECT" ? "#22d3ee" : syncNow === "GOOD" ? "#38bdf8" : "#64748b";
+  context.beginPath();
+  context.moveTo(0, -r - 12);
+  context.lineTo(-6, -r - 3);
+  context.lineTo(6, -r - 3);
+  context.closePath();
+  context.fill();
+
   context.restore();
 
-  // Shutter status label
+  // Shutter status & cooldown bar
   context.fillStyle = CONFIG.TEXT_COLOR;
   context.font = "bold 11px system-ui, sans-serif";
   context.textAlign = "left";
   context.textBaseline = "middle";
-  context.fillText(`SHUTTER: ${strobe.shutterSpeed.toFixed(1)} rad/s (Q/E)`, sx + 48, sy - 10);
-  context.fillStyle = strobe.freezeTimer > 0 ? CONFIG.ACCENT_CYAN : CONFIG.ACCENT_AMBER;
+  context.fillText(`SHUTTER: ${strobe.shutterSpeed.toFixed(1)} rad/s (Q/E)`, sx + 48, sy - 14);
+  context.fillStyle =
+    strobe.surgeTimer > 0
+      ? "#ef4444"
+      : strobe.freezeTimer > 0
+        ? CONFIG.ACCENT_CYAN
+        : CONFIG.ACCENT_AMBER;
   context.fillText(
     strobe.freezeTimer > 0
       ? `GEARS FROZEN: ${strobe.freezeTimer.toFixed(1)}s`
-      : "F / CLICK: STROBE FLASH",
+      : strobe.surgeTimer > 0
+        ? `SURGE! (${strobe.surgeTimer.toFixed(1)}s)`
+        : "F / CLICK: STROBE FLASH",
     sx + 48,
-    sy + 10
+    sy + 4
   );
+
+  // Cooldown bar
+  const barW = 150;
+  const barH = 5;
+  context.fillStyle = "#1e293b";
+  context.fillRect(sx + 48, sy + 18, barW, barH);
+  if (strobe.cooldown > 0) {
+    const ratio = strobe.cooldown / strobe.maxCooldown;
+    context.fillStyle = strobe.surgeTimer > 0 ? "#ef4444" : "#f59e0b";
+    context.fillRect(sx + 48, sy + 18, barW * ratio, barH);
+  } else {
+    context.fillStyle = "#22d3ee";
+    context.fillRect(sx + 48, sy + 18, barW, barH);
+  }
+
+  // Floating sync feedback
+  if (strobe.feedbackTimer > 0) {
+    context.save();
+    context.globalAlpha = Math.min(1, strobe.feedbackTimer * 1.5);
+    context.fillStyle = strobe.feedbackColor;
+    context.font = "bold 15px system-ui, sans-serif";
+    context.fillText(strobe.feedbackText, sx + 48, sy + 36);
+    context.restore();
+  }
 }
 
 function drawStrobeFlash(context) {
   if (strobe.flashAlpha <= 0.01) return;
   context.save();
-  context.fillStyle = `rgba(186, 230, 253, ${strobe.flashAlpha * 0.55})`;
+  context.fillStyle = `rgba(${strobe.flashColor}, ${strobe.flashAlpha * 0.55})`;
   context.fillRect(0, 0, CONFIG.LOGICAL_WIDTH, CONFIG.LOGICAL_HEIGHT);
   context.restore();
 }
@@ -938,7 +1022,8 @@ function updateMachinery(dt, speedMultiplier) {
 // ============================================================================
 
 function update(dt) {
-  const speedMultiplier = 1 + (game.selectedLevel - 1) * 0.35;
+  const surgeMultiplier = strobe.surgeTimer > 0 ? 1.75 : 1;
+  const speedMultiplier = (1 + (game.selectedLevel - 1) * 0.35) * surgeMultiplier;
 
   // Update shutter disc & strobe timers
   strobe.shutterAngle += strobe.shutterSpeed * dt;
@@ -950,6 +1035,12 @@ function update(dt) {
   }
   if (strobe.cooldown > 0) {
     strobe.cooldown = Math.max(0, strobe.cooldown - dt);
+  }
+  if (strobe.surgeTimer > 0) {
+    strobe.surgeTimer = Math.max(0, strobe.surgeTimer - dt);
+  }
+  if (strobe.feedbackTimer > 0) {
+    strobe.feedbackTimer = Math.max(0, strobe.feedbackTimer - dt);
   }
 
   updateMachinery(dt, speedMultiplier);
