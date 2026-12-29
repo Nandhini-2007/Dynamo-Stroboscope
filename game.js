@@ -188,8 +188,14 @@ const player = {
   onGround: false,
   isClimbing: false,
   knockbackTimer: 0,
+  health: 100,
+  maxHealth: 100,
   state: "IDLE",
   animTime: 0,
+};
+
+const screenShake = {
+  intensity: 0,
 };
 
 // ============================================================================
@@ -225,6 +231,7 @@ function setGameState(newState) {
   } else {
     menuOverlay.classList.add("hidden");
   }
+  updateAmbience();
 }
 
 function updateSoundUI() {
@@ -232,6 +239,104 @@ function updateSoundUI() {
   muteText.textContent = game.muted ? "AUDIO: OFF" : "AUDIO: ON";
   btnMute.setAttribute("aria-pressed", String(game.muted));
   volumeValue.textContent = `${Math.round(game.volume * 100)}%`;
+  updateAmbience();
+}
+
+// ============================================================================
+// Web Audio API Industrial Sound Synthesizer
+// ============================================================================
+
+let audioCtx = null;
+let ambienceGain = null;
+
+function ensureAudio() {
+  if (!audioCtx) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    audioCtx = new AudioCtx();
+
+    // Continuous low-frequency turbine ambience
+    const osc = audioCtx.createOscillator();
+    const filter = audioCtx.createBiquadFilter();
+    ambienceGain = audioCtx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.value = 58;
+    filter.type = "lowpass";
+    filter.frequency.value = 140;
+    ambienceGain.gain.value = 0;
+
+    osc.connect(filter);
+    filter.connect(ambienceGain);
+    ambienceGain.connect(audioCtx.destination);
+    osc.start();
+  }
+  if (audioCtx.state === "suspended") {
+    audioCtx.resume();
+  }
+  return audioCtx;
+}
+
+function updateAmbience() {
+  if (!ambienceGain || !audioCtx) return;
+  const target = !game.muted && game.state === GAME_STATES.PLAYING ? game.volume * 0.08 : 0;
+  ambienceGain.gain.setTargetAtTime(target, audioCtx.currentTime, 0.1);
+}
+
+function playStrobeSound(isGood) {
+  if (game.muted || game.volume === 0) return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = isGood ? "sine" : "sawtooth";
+  osc.frequency.setValueAtTime(isGood ? 880 : 180, ctx.currentTime);
+  osc.frequency.exponentialRampToValueAtTime(isGood ? 440 : 90, ctx.currentTime + 0.14);
+  gain.gain.setValueAtTime(game.volume * 0.18, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start();
+  osc.stop(ctx.currentTime + 0.16);
+}
+
+function playImpactSound() {
+  if (game.muted || game.volume === 0) return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = "square";
+  osc.frequency.setValueAtTime(140, ctx.currentTime);
+  osc.frequency.exponentialRampToValueAtTime(45, ctx.currentTime + 0.22);
+  gain.gain.setValueAtTime(game.volume * 0.22, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start();
+  osc.stop(ctx.currentTime + 0.25);
+}
+
+function playTokenSound() {
+  if (game.muted || game.volume === 0) return;
+  const ctx = ensureAudio();
+  if (!ctx) return;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+  osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.07);
+  gain.gain.setValueAtTime(game.volume * 0.18, ctx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
+
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start();
+  osc.stop(ctx.currentTime + 0.22);
 }
 
 // ============================================================================
@@ -270,6 +375,7 @@ function loadLevel(level) {
 }
 
 btnStart.addEventListener("click", () => {
+  ensureAudio();
   loadLevel(game.selectedLevel);
   game.elapsedTime = 0;
   game.tokensCollected = 0;
@@ -281,6 +387,7 @@ btnStart.addEventListener("click", () => {
   player.vy = 0;
   player.isClimbing = false;
   player.knockbackTimer = 0;
+  player.health = player.maxHealth;
   puzzle.step = 1;
   puzzle.completed = false;
   for (const p of blockedPassages) p.unlocked = false;
@@ -466,6 +573,7 @@ function triggerNodeFlash(nodeIndex) {
     strobe.flashColor = "186, 230, 253";
     strobe.feedbackText = `${node.id} ${quality}!`;
     strobe.feedbackColor = "#22d3ee";
+    playStrobeSound(true);
     checkPassageUnlock();
   } else {
     node.freezeTimer = 0;
@@ -474,6 +582,8 @@ function triggerNodeFlash(nodeIndex) {
     strobe.flashAlpha = 0.55;
     strobe.flashColor = "239, 68, 68";
     strobe.surgeTimer = 2.0;
+    screenShake.intensity = 7;
+    playStrobeSound(false);
     strobe.feedbackText = `${node.id} DESYNC! SURGE`;
     strobe.feedbackColor = "#ef4444";
   }
@@ -847,6 +957,13 @@ function applyKnockback(fromX, fromY, forceX = 360, forceY = -320, message = "âš
   player.onGround = false;
   player.isClimbing = false;
   player.knockbackTimer = 0.35;
+  player.health = Math.max(0, player.health - 20);
+  screenShake.intensity = 10;
+  playImpactSound();
+
+  if (player.health <= 0) {
+    setGameState(GAME_STATES.GAME_OVER);
+  }
 
   strobe.feedbackText = message;
   strobe.feedbackColor = "#ef4444";
@@ -1589,6 +1706,7 @@ function updateTokens(dt) {
       t.collected = true;
       game.tokensCollected += 1;
       game.machineryPower = Math.min(100, game.machineryPower + 25);
+      playTokenSound();
       strobe.feedbackText = `MACHINERY POWER: ${game.machineryPower}%`;
       strobe.feedbackColor = "#22d3ee";
       strobe.feedbackTimer = 1.4;
@@ -1799,6 +1917,41 @@ function drawStrobeNodesHUD(context) {
 // Scalable Game Loop (Update & Render)
 // ============================================================================
 
+function drawProfessionalHUD(context) {
+  // Top-right Health, Tokens & Dynamo Power panel
+  const hx = CONFIG.LOGICAL_WIDTH - 210;
+  const hy = 102;
+
+  context.save();
+  context.fillStyle = "rgba(15, 23, 42, 0.85)";
+  context.strokeStyle = player.health <= 30 ? "#ef4444" : "#334155";
+  context.lineWidth = 1.5;
+  context.fillRect(hx, hy, 185, 58);
+  context.strokeRect(hx, hy, 185, 58);
+
+  // Health bar
+  const hpRatio = player.health / player.maxHealth;
+  context.fillStyle = CONFIG.TEXT_COLOR;
+  context.font = "bold 11px system-ui, sans-serif";
+  context.textAlign = "left";
+  context.textBaseline = "middle";
+  context.fillText(`HP: ${player.health}/${player.maxHealth}`, hx + 10, hy + 13);
+
+  context.fillStyle = "#1e293b";
+  context.fillRect(hx + 10, hy + 22, 165, 7);
+  context.fillStyle = hpRatio > 0.5 ? "#4ade80" : hpRatio > 0.25 ? "#f59e0b" : "#ef4444";
+  context.fillRect(hx + 10, hy + 22, 165 * hpRatio, 7);
+
+  // Tokens & Dynamo Power
+  context.fillStyle = CONFIG.ACCENT_CYAN;
+  context.fillText(
+    `TOKENS: ${game.tokensCollected}/${tokens.length}  |  PWR: ${game.machineryPower}%`,
+    hx + 10,
+    hy + 44
+  );
+  context.restore();
+}
+
 function update(dt) {
   const surgeMultiplier = strobe.surgeTimer > 0 ? 1.75 : 1;
   const speedMultiplier = (1 + (game.selectedLevel - 1) * 0.35) * surgeMultiplier;
@@ -1819,6 +1972,10 @@ function update(dt) {
   }
   if (strobe.feedbackTimer > 0) {
     strobe.feedbackTimer = Math.max(0, strobe.feedbackTimer - dt);
+  }
+
+  if (screenShake.intensity > 0) {
+    screenShake.intensity = Math.max(0, screenShake.intensity - dt * 28);
   }
 
   for (const node of strobeNodes) {
@@ -1846,6 +2003,12 @@ function update(dt) {
 function render(context) {
   context.save();
   context.scale(game.dpr, game.dpr);
+
+  if (screenShake.intensity > 0.2) {
+    const sx = (Math.random() - 0.5) * screenShake.intensity;
+    const sy = (Math.random() - 0.5) * screenShake.intensity;
+    context.translate(sx, sy);
+  }
 
   drawIndustrialBackground(context);
   drawWaterChannels(context, game.elapsedTime);
@@ -1883,6 +2046,7 @@ function render(context) {
     drawShutterDisc(context);
     drawStrobeNodesHUD(context);
     drawWindHUD(context);
+    drawProfessionalHUD(context);
     drawPuzzleHUD(context);
     drawStrobeFlash(context);
 
