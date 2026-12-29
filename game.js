@@ -108,7 +108,16 @@ const movingPlatforms = [
   { x: 790, y: 245, w: 110, h: 14, baseX: 790, baseY: 245, rangeX: 0, rangeY: 75, speed: 1.6, phase: 3.1, dx: 0, dy: 0 },
 ];
 
-// Backspin torque spike state
+// Multi-step puzzle state
+const puzzle = {
+  step: 1,
+  completed: false,
+  objectives: [
+    "STEP 1/3: Sync Gear Train A (F/Click) to unlock GATE-A",
+    "STEP 2/3: Collect 2 Energy Tokens to power Dynamo (50%)",
+    "STEP 3/3: Unlock GATE-B & reach 100% Dynamo Power",
+  ],
+};
 const torqueSpike = {
   timer: 7.0,        // Countdown to next spike
   activeTimer: 0,    // Duration of active backspin
@@ -1409,6 +1418,49 @@ function drawWindHUD(context) {
   context.restore();
 }
 
+function updatePuzzle() {
+  if (puzzle.completed) return;
+
+  if (puzzle.step === 1 && blockedPassages[0].unlocked) {
+    puzzle.step = 2;
+    strobe.feedbackText = "STEP 1 COMPLETE!";
+    strobe.feedbackColor = "#4ade80";
+    strobe.feedbackTimer = 1.6;
+  } else if (puzzle.step === 2 && game.machineryPower >= 50) {
+    puzzle.step = 3;
+    strobe.feedbackText = "STEP 2 COMPLETE! DYNAMO AT 50%";
+    strobe.feedbackColor = "#4ade80";
+    strobe.feedbackTimer = 1.6;
+  } else if (puzzle.step === 3 && blockedPassages[1].unlocked && game.machineryPower >= 100) {
+    puzzle.completed = true;
+    strobe.feedbackText = "SECTOR STABILIZED! ALL SYSTEMS ONLINE";
+    strobe.feedbackColor = "#4ade80";
+    strobe.feedbackTimer = 3.0;
+  }
+}
+
+function drawPuzzleHUD(context) {
+  const px = CONFIG.LOGICAL_WIDTH / 2;
+  const py = 58;
+
+  context.save();
+  context.fillStyle = "rgba(15, 23, 42, 0.85)";
+  context.strokeStyle = puzzle.completed ? "#4ade80" : "#334155";
+  context.lineWidth = 1.5;
+  context.fillRect(px - 230, py, 460, 26);
+  context.strokeRect(px - 230, py, 460, 26);
+
+  context.fillStyle = puzzle.completed ? "#4ade80" : CONFIG.ACCENT_CYAN;
+  context.font = "bold 12px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  const text = puzzle.completed
+    ? "✔ SECTOR STABILIZED — ALL PUZZLES COMPLETE!"
+    : puzzle.objectives[puzzle.step - 1];
+  context.fillText(text, px, py + 13);
+  context.restore();
+}
+
 function updateTorqueSpike(dt) {
   if (torqueSpike.activeTimer > 0) {
     torqueSpike.activeTimer = Math.max(0, torqueSpike.activeTimer - dt);
@@ -1483,6 +1535,7 @@ function update(dt) {
     game.elapsedTime += dt;
     updatePlayer(dt);
     updateTokens(dt);
+    updatePuzzle();
   }
 }
 
@@ -1522,6 +1575,7 @@ function render(context) {
     drawPlayer(context);
     drawShutterDisc(context);
     drawWindHUD(context);
+    drawPuzzleHUD(context);
     drawStrobeFlash(context);
 
     if (torqueSpike.activeTimer > 0) {
