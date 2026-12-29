@@ -106,6 +106,24 @@ const torqueSpike = {
   duration: 3.0,
 };
 
+// Periodic wind gust system
+const wind = {
+  timer: 3.5,
+  activeTimer: 0,
+  direction: 1, // 1 = right, -1 = left
+  intensityLevel: "CALM", // CALM | LOW | MED | HIGH
+  targetForce: 0,
+  currentForce: 0,
+};
+
+// Lightweight tokens on exposed ledges
+const tokens = [
+  { x: 140, y: 204, vx: 0, r: 9, collected: false, ledgeMin: 48, ledgeMax: 372, baseY: 204 },
+  { x: 1050, y: 204, vx: 0, r: 9, collected: false, ledgeMin: 908, ledgeMax: 1232, baseY: 204 },
+  { x: 640, y: 554, vx: 0, r: 9, collected: false, ledgeMin: 448, ledgeMax: 832, baseY: 554 },
+  { x: 960, y: 524, vx: 0, r: 9, collected: false, ledgeMin: 848, ledgeMax: 1192, baseY: 524 },
+];
+
 const keys = {};
 
 // Controllable Stroboscope & Shutter Disc state
@@ -1074,6 +1092,143 @@ function updateMovingPlatforms(dt, time) {
   }
 }
 
+function updateWind(dt) {
+  if (wind.activeTimer > 0) {
+    wind.activeTimer = Math.max(0, wind.activeTimer - dt);
+    if (wind.activeTimer === 0) {
+      wind.intensityLevel = "CALM";
+      wind.targetForce = 0;
+    }
+  } else {
+    wind.timer -= dt;
+    if (wind.timer <= 0) {
+      // Unpredictable gust pattern: random direction, intensity, and duration
+      wind.direction = Math.random() < 0.5 ? -1 : 1;
+      const roll = Math.random();
+      if (roll < 0.35) {
+        wind.intensityLevel = "LOW";
+        wind.targetForce = 70 * wind.direction;
+      } else if (roll < 0.75) {
+        wind.intensityLevel = "MED";
+        wind.targetForce = 125 * wind.direction;
+      } else {
+        wind.intensityLevel = "HIGH";
+        wind.targetForce = 195 * wind.direction;
+      }
+      wind.activeTimer = 2.5 + Math.random() * 2.5;
+      wind.timer = 4.5 + Math.random() * 4.5;
+    }
+  }
+
+  // Smoothly ramp wind force with subtle turbulence
+  const turbulence = wind.activeTimer > 0 ? Math.sin(game.elapsedTime * 9) * 18 : 0;
+  wind.currentForce += (wind.targetForce + turbulence - wind.currentForce) * Math.min(1, 4 * dt);
+}
+
+function updateTokens(dt) {
+  for (const t of tokens) {
+    if (t.collected) continue;
+
+    // Wind pushes lightweight tokens across exposed ledges
+    t.vx += wind.currentForce * 1.15 * dt;
+    t.vx *= Math.pow(0.25, dt); // Ledge friction
+    t.x += t.vx * dt;
+
+    // Bounce/clamp at exposed ledge edges
+    if (t.x < t.ledgeMin) {
+      t.x = t.ledgeMin;
+      t.vx = Math.abs(t.vx) * 0.4;
+    } else if (t.x > t.ledgeMax) {
+      t.x = t.ledgeMax;
+      t.vx = -Math.abs(t.vx) * 0.4;
+    }
+
+    // Player collection check
+    const dx = player.x + player.width / 2 - t.x;
+    const dy = player.y + player.height / 2 - t.y;
+    if (Math.hypot(dx, dy) < t.r + 20) {
+      t.collected = true;
+    }
+  }
+}
+
+function drawTokens(context) {
+  for (const t of tokens) {
+    if (t.collected) continue;
+    context.save();
+    context.translate(t.x, t.y + Math.sin(game.elapsedTime * 4 + t.x * 0.05) * 2);
+
+    // Glowing lightweight energy token
+    context.fillStyle = "#38bdf8";
+    context.strokeStyle = "#fef08a";
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(0, 0, t.r, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+
+    context.restore();
+  }
+}
+
+function drawWindEffects(context, time) {
+  if (Math.abs(wind.currentForce) < 12) return;
+
+  const dir = wind.currentForce >= 0 ? 1 : -1;
+  const speed = Math.abs(wind.currentForce) * 3.5;
+  const alpha = Math.min(0.45, Math.abs(wind.currentForce) / 260);
+
+  context.save();
+  context.strokeStyle =
+    wind.intensityLevel === "HIGH"
+      ? `rgba(245, 158, 11, ${alpha})`
+      : `rgba(186, 230, 253, ${alpha})`;
+  context.lineWidth = wind.intensityLevel === "HIGH" ? 2.5 : 1.5;
+
+  for (let i = 0; i < 14; i++) {
+    const y = 95 + ((i * 43) % 460);
+    const rawX = (i * 190 + time * speed * dir) % (CONFIG.LOGICAL_WIDTH + 160);
+    const x = rawX < -80 ? rawX + CONFIG.LOGICAL_WIDTH + 160 : rawX;
+    context.beginPath();
+    context.moveTo(x, y);
+    context.lineTo(x + 55 * dir, y);
+    context.stroke();
+  }
+  context.restore();
+}
+
+function drawWindHUD(context) {
+  const wx = CONFIG.LOGICAL_WIDTH - 210;
+  const wy = 46;
+
+  context.save();
+  context.fillStyle = "rgba(15, 23, 42, 0.85)";
+  context.strokeStyle = wind.intensityLevel === "HIGH" ? "#f59e0b" : "#334155";
+  context.lineWidth = 1.5;
+  context.fillRect(wx, wy, 185, 48);
+  context.strokeRect(wx, wy, 185, 48);
+
+  const arrow = wind.intensityLevel === "CALM" ? "•" : wind.direction > 0 ? "→" : "←";
+  context.fillStyle = CONFIG.TEXT_COLOR;
+  context.font = "bold 12px system-ui, sans-serif";
+  context.textAlign = "left";
+  context.textBaseline = "middle";
+  context.fillText(`WIND ${arrow}  ${wind.intensityLevel}`, wx + 12, wy + 16);
+
+  // Intensity bar
+  const norm = Math.min(1, Math.abs(wind.currentForce) / 200);
+  context.fillStyle = "#1e293b";
+  context.fillRect(wx + 12, wy + 30, 160, 6);
+  context.fillStyle =
+    wind.intensityLevel === "HIGH"
+      ? "#f59e0b"
+      : wind.intensityLevel === "MED"
+        ? "#38bdf8"
+        : "#64748b";
+  context.fillRect(wx + 12, wy + 30, 160 * norm, 6);
+  context.restore();
+}
+
 function updateTorqueSpike(dt) {
   if (torqueSpike.activeTimer > 0) {
     torqueSpike.activeTimer = Math.max(0, torqueSpike.activeTimer - dt);
@@ -1140,12 +1295,14 @@ function update(dt) {
   }
 
   updateTorqueSpike(dt);
+  updateWind(dt);
   updateMovingPlatforms(dt, game.elapsedTime);
   updateMachinery(dt, speedMultiplier);
 
   if (game.state === GAME_STATES.PLAYING) {
     game.elapsedTime += dt;
     updatePlayer(dt);
+    updateTokens(dt);
   }
 }
 
@@ -1175,11 +1332,14 @@ function render(context) {
   drawLadders(context);
   drawMetalPlatforms(context);
   drawMovingPlatforms(context);
+  drawTokens(context);
+  drawWindEffects(context, game.elapsedTime);
   drawWarningLights(context, game.elapsedTime);
 
   if (game.state !== GAME_STATES.MENU) {
     drawPlayer(context);
     drawShutterDisc(context);
+    drawWindHUD(context);
     drawStrobeFlash(context);
 
     if (torqueSpike.activeTimer > 0) {
