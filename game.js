@@ -34,6 +34,9 @@ const game = {
   volume: 0.7,
   lastTimestamp: 0,
   elapsedTime: 0,
+  tokensCollected: 0,
+  tokensLost: 0,
+  machineryPower: 0, // 0..100% activated by collecting tokens
   dpr: window.devicePixelRatio || 1,
 };
 
@@ -80,11 +83,11 @@ const warningLights = [
 
 // Shared platform & ladder geometry for rendering and collision
 const platforms = [
-  { x: 40, y: 220, w: 340, h: 16 },
-  { x: 900, y: 220, w: 340, h: 16 },
-  { x: 80, y: 540, w: 360, h: 16 },
-  { x: 840, y: 540, w: 360, h: 16 },
-  { x: 440, y: 570, w: 400, h: 16 }, // Lower central catwalk above water
+  { x: 40, y: 220, w: 340, h: 16, ledgeGuard: true },   // Protected upper-left ledge
+  { x: 900, y: 220, w: 340, h: 16, ledgeGuard: false }, // Exposed upper-right ledge
+  { x: 80, y: 540, w: 360, h: 16, ledgeGuard: true },   // Protected lower-left ledge
+  { x: 840, y: 540, w: 360, h: 16, ledgeGuard: false }, // Exposed lower-right ledge
+  { x: 440, y: 570, w: 400, h: 16, ledgeGuard: false }, // Exposed central catwalk above water
 ];
 
 const ladders = [
@@ -116,12 +119,12 @@ const wind = {
   currentForce: 0,
 };
 
-// Lightweight tokens on exposed ledges
+// Lightweight tokens on exposed & protected ledges
 const tokens = [
-  { x: 140, y: 204, vx: 0, r: 9, collected: false, ledgeMin: 48, ledgeMax: 372, baseY: 204 },
-  { x: 1050, y: 204, vx: 0, r: 9, collected: false, ledgeMin: 908, ledgeMax: 1232, baseY: 204 },
-  { x: 640, y: 554, vx: 0, r: 9, collected: false, ledgeMin: 448, ledgeMax: 832, baseY: 554 },
-  { x: 960, y: 524, vx: 0, r: 9, collected: false, ledgeMin: 848, ledgeMax: 1192, baseY: 524 },
+  { x: 140, y: 204, vx: 0, vy: 0, r: 9, collected: false, lost: false, onGround: true },
+  { x: 1050, y: 204, vx: 0, vy: 0, r: 9, collected: false, lost: false, onGround: true },
+  { x: 640, y: 554, vx: 0, vy: 0, r: 9, collected: false, lost: false, onGround: true },
+  { x: 960, y: 524, vx: 0, vy: 0, r: 9, collected: false, lost: false, onGround: true },
 ];
 
 const keys = {};
@@ -1127,36 +1130,73 @@ function updateWind(dt) {
 
 function updateTokens(dt) {
   for (const t of tokens) {
-    if (t.collected) continue;
+    if (t.collected || t.lost) continue;
 
-    // Wind pushes lightweight tokens across exposed ledges
+    // Wind pushes lightweight tokens horizontally
     t.vx += wind.currentForce * 1.15 * dt;
-    t.vx *= Math.pow(0.25, dt); // Ledge friction
+    t.vx *= Math.pow(0.25, dt);
     t.x += t.vx * dt;
 
-    // Bounce/clamp at exposed ledge edges
-    if (t.x < t.ledgeMin) {
-      t.x = t.ledgeMin;
-      t.vx = Math.abs(t.vx) * 0.4;
-    } else if (t.x > t.ledgeMax) {
-      t.x = t.ledgeMax;
-      t.vx = -Math.abs(t.vx) * 0.4;
+    // Falling physics
+    if (!t.onGround) {
+      t.vy += 900 * dt;
+    }
+    const prevBottom = t.y + t.r;
+    t.y += t.vy * dt;
+    const newBottom = t.y + t.r;
+
+    t.onGround = false;
+    for (const plat of platforms) {
+      const withinX = t.x > plat.x + 2 && t.x < plat.x + plat.w - 2;
+      if (withinX && t.vy >= 0 && prevBottom <= plat.y + 8 && newBottom >= plat.y) {
+        t.y = plat.y - t.r;
+        t.vy = 0;
+        t.onGround = true;
+
+        // Ledge protection: bounce tokens back on guarded ledges
+        if (plat.ledgeGuard) {
+          if (t.x < plat.x + t.r + 4) {
+            t.x = plat.x + t.r + 4;
+            t.vx = Math.abs(t.vx) * 0.5;
+          } else if (t.x > plat.x + plat.w - t.r - 4) {
+            t.x = plat.x + plat.w - t.r - 4;
+            t.vx = -Math.abs(t.vx) * 0.5;
+          }
+        }
+        break;
+      }
     }
 
-    // Player collection check
+    // Penalty when token falls into tailrace water
+    if (t.y > 585) {
+      t.lost = true;
+      game.tokensLost += 1;
+      strobe.surgeTimer = 2.0;
+      strobe.feedbackText = "TOKEN LOST! SURGE PENALTY";
+      strobe.feedbackColor = "#ef4444";
+      strobe.feedbackTimer = 1.6;
+      continue;
+    }
+
+    // Player collection activates machinery
     const dx = player.x + player.width / 2 - t.x;
     const dy = player.y + player.height / 2 - t.y;
     if (Math.hypot(dx, dy) < t.r + 20) {
       t.collected = true;
+      game.tokensCollected += 1;
+      game.machineryPower = Math.min(100, game.machineryPower + 25);
+      strobe.feedbackText = `MACHINERY POWER: ${game.machineryPower}%`;
+      strobe.feedbackColor = "#22d3ee";
+      strobe.feedbackTimer = 1.4;
     }
   }
 }
 
 function drawTokens(context) {
   for (const t of tokens) {
-    if (t.collected) continue;
+    if (t.collected || t.lost) continue;
     context.save();
-    context.translate(t.x, t.y + Math.sin(game.elapsedTime * 4 + t.x * 0.05) * 2);
+    context.translate(t.x, t.y + (t.onGround ? Math.sin(game.elapsedTime * 4 + t.x * 0.05) * 2 : 0));
 
     // Glowing lightweight energy token
     context.fillStyle = "#38bdf8";
