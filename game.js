@@ -108,6 +108,9 @@ const movingPlatforms = [
   { x: 790, y: 245, w: 110, h: 14, baseX: 790, baseY: 245, rangeX: 0, rangeY: 75, speed: 1.6, phase: 3.1, dx: 0, dy: 0 },
 ];
 
+// Moving high-voltage hazards (active in Sector 02+)
+const movingHazards = [];
+
 // Multi-step puzzle state
 const puzzle = {
   step: 1,
@@ -225,7 +228,39 @@ function updateSoundUI() {
 // Menu Event Listeners
 // ============================================================================
 
+function loadLevel(level) {
+  movingHazards.length = 0;
+
+  if (level >= 2) {
+    // Sector 02+: Split platforms (no central safety bridge) & moving hazards
+    platforms.length = 0;
+    platforms.push(
+      { x: 40, y: 220, w: 230, h: 16, ledgeGuard: true },
+      { x: 1010, y: 220, w: 230, h: 16, ledgeGuard: false },
+      { x: 80, y: 540, w: 250, h: 16, ledgeGuard: false },
+      { x: 950, y: 540, w: 250, h: 16, ledgeGuard: false }
+    );
+
+    movingHazards.push(
+      { x: 460, y: 290, baseX: 460, baseY: 290, rangeX: 160, rangeY: 0, speed: 2.2, phase: 0, r: 16 },
+      { x: 780, y: 460, baseX: 780, baseY: 460, rangeX: 150, rangeY: 0, speed: 2.6, phase: 1.5, r: 16 },
+      { x: 640, y: 380, baseX: 640, baseY: 380, rangeX: 0, rangeY: 110, speed: 2.0, phase: 0.7, r: 18 }
+    );
+  } else {
+    // Sector 01: Guided layout
+    platforms.length = 0;
+    platforms.push(
+      { x: 40, y: 220, w: 340, h: 16, ledgeGuard: true },
+      { x: 900, y: 220, w: 340, h: 16, ledgeGuard: false },
+      { x: 80, y: 540, w: 360, h: 16, ledgeGuard: true },
+      { x: 840, y: 540, w: 360, h: 16, ledgeGuard: false },
+      { x: 440, y: 570, w: 400, h: 16, ledgeGuard: false }
+    );
+  }
+}
+
 btnStart.addEventListener("click", () => {
+  loadLevel(game.selectedLevel);
   game.elapsedTime = 0;
   game.tokensCollected = 0;
   game.tokensLost = 0;
@@ -949,6 +984,16 @@ function updatePlayer(dt) {
     }
   }
 
+  // Moving high-voltage hazards (always active, even during strobe freeze)
+  if (player.knockbackTimer <= 0 && !player.isClimbing) {
+    for (const h of movingHazards) {
+      if (circleIntersectsRect(h.x, h.y, h.r, player.x, player.y, player.width, player.height)) {
+        applyKnockback(h.x, h.y, 420, -360, "⚡ HIGH-VOLTAGE HAZARD!");
+        break;
+      }
+    }
+  }
+
   // Horizontal screen bounds
   player.x = Math.max(16, Math.min(CONFIG.LOGICAL_WIDTH - player.width - 16, player.x));
 
@@ -1248,6 +1293,44 @@ function drawMovingPlatforms(context) {
     context.fillStyle = isDestabilized ? "#ef4444" : "#38bdf8";
     context.fillRect(mp.x + 6, mp.y + mp.h - 4, 12, 3);
     context.fillRect(mp.x + mp.w - 18, mp.y + mp.h - 4, 12, 3);
+
+    context.restore();
+  }
+}
+
+function updateMovingHazards(dt) {
+  for (const h of movingHazards) {
+    h.phase += h.speed * dt;
+    h.x = h.baseX + Math.sin(h.phase) * h.rangeX;
+    h.y = h.baseY + Math.sin(h.phase) * h.rangeY;
+  }
+}
+
+function drawMovingHazards(context) {
+  for (const h of movingHazards) {
+    context.save();
+    context.translate(h.x, h.y);
+    context.rotate(game.elapsedTime * 6);
+
+    // High-voltage saw/arc drone
+    context.fillStyle = "#7f1d1d";
+    context.strokeStyle = "#ef4444";
+    context.lineWidth = 2.5;
+    context.beginPath();
+    context.arc(0, 0, h.r, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+
+    // Electric arc spikes
+    context.strokeStyle = "#fca5a5";
+    context.lineWidth = 2;
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI * 2) / 6;
+      context.beginPath();
+      context.moveTo(Math.cos(a) * (h.r - 4), Math.sin(a) * (h.r - 4));
+      context.lineTo(Math.cos(a) * (h.r + 6), Math.sin(a) * (h.r + 6));
+      context.stroke();
+    }
 
     context.restore();
   }
@@ -1562,6 +1645,7 @@ function update(dt) {
   updateTorqueSpike(dt);
   updateWind(dt);
   updateMovingPlatforms(dt, game.elapsedTime);
+  updateMovingHazards(dt);
   updateMachinery(dt, speedMultiplier);
 
   if (game.state === GAME_STATES.PLAYING) {
@@ -1600,6 +1684,7 @@ function render(context) {
   drawMetalPlatforms(context);
   drawBlockedPassages(context);
   drawMovingPlatforms(context);
+  drawMovingHazards(context);
   drawTokens(context);
   drawWindEffects(context, game.elapsedTime);
   drawWarningLights(context, game.elapsedTime);
