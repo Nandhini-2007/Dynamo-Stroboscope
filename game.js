@@ -165,6 +165,7 @@ const player = {
   facing: 1,
   onGround: false,
   isClimbing: false,
+  knockbackTimer: 0,
   state: "IDLE",
   animTime: 0,
 };
@@ -712,6 +713,29 @@ function drawWarningLights(context, time) {
 // Player Physics, Collision & Responsive Animation
 // ============================================================================
 
+function circleIntersectsRect(cx, cy, r, rx, ry, rw, rh) {
+  const closestX = Math.max(rx, Math.min(cx, rx + rw));
+  const closestY = Math.max(ry, Math.min(cy, ry + rh));
+  const dx = cx - closestX;
+  const dy = cy - closestY;
+  return dx * dx + dy * dy < r * r;
+}
+
+function applyKnockback(fromX, fromY, forceX = 360, forceY = -320, message = "⚠ MACHINERY IMPACT!") {
+  const px = player.x + player.width / 2;
+  const py = player.y + player.height / 2;
+  const dirX = px >= fromX ? 1 : -1;
+  player.vx = dirX * forceX;
+  player.vy = forceY;
+  player.onGround = false;
+  player.isClimbing = false;
+  player.knockbackTimer = 0.35;
+
+  strobe.feedbackText = message;
+  strobe.feedbackColor = "#ef4444";
+  strobe.feedbackTimer = 1.1;
+}
+
 function getOverlappingLadder() {
   const pxCenter = player.x + player.width / 2;
   const pBottom = player.y + player.height;
@@ -731,18 +755,27 @@ function updatePlayer(dt) {
   const moveDown = keys["ArrowDown"] || keys["KeyS"];
   const jumpPressed = keys["Space"] || keys["ArrowUp"] || keys["KeyW"];
 
-  // Smooth horizontal movement
-  let targetVx = 0;
-  if (moveLeft) {
-    targetVx -= player.speed;
-    player.facing = -1;
+  if (player.knockbackTimer > 0) {
+    player.knockbackTimer = Math.max(0, player.knockbackTimer - dt);
   }
-  if (moveRight) {
-    targetVx += player.speed;
-    player.facing = 1;
+
+  // Smooth horizontal movement & momentum (paused during knock-back)
+  if (player.knockbackTimer <= 0) {
+    let targetVx = 0;
+    if (moveLeft) {
+      targetVx -= player.speed;
+      player.facing = -1;
+    }
+    if (moveRight) {
+      targetVx += player.speed;
+      player.facing = 1;
+    }
+    const accel = player.onGround ? 18 : 10;
+    player.vx += (targetVx - player.vx) * Math.min(1, accel * dt);
+  } else {
+    // Air/ground momentum damping during knock-back
+    player.vx *= Math.pow(0.4, dt);
   }
-  const accel = player.onGround ? 18 : 10;
-  player.vx += (targetVx - player.vx) * Math.min(1, accel * dt);
 
   const ladder = getOverlappingLadder();
 
@@ -853,11 +886,35 @@ function updatePlayer(dt) {
       }
     }
 
-    // Pit floor safety bound (just above water)
+    // Tailrace water hazard: splash knock-back
     if (player.y + player.height > 585) {
       player.y = 585 - player.height;
-      player.vy = 0;
-      player.onGround = true;
+      applyKnockback(CONFIG.LOGICAL_WIDTH / 2, 620, 260, -480, "⚠ WATER HAZARD!");
+    }
+  }
+
+  // Unfrozen rotating machinery hazard collision (gears, flywheels, turbines)
+  if (strobe.freezeTimer <= 0 && player.knockbackTimer <= 0 && !player.isClimbing) {
+    let hit = false;
+    for (const train of gearTrains) {
+      for (const gear of train.gears) {
+        if (circleIntersectsRect(gear.x, gear.y, gear.radius - 4, player.x, player.y, player.width, player.height)) {
+          applyKnockback(gear.x, gear.y, 380, -320, "⚠ SPINNING GEAR IMPACT!");
+          hit = true;
+          break;
+        }
+      }
+      if (hit) break;
+    }
+
+    if (!hit) {
+      for (const fw of flywheels) {
+        if (circleIntersectsRect(fw.x, fw.y, fw.radius - 4, player.x, player.y, player.width, player.height)) {
+          applyKnockback(fw.x, fw.y, 380, -320, "⚠ FLYWHEEL IMPACT!");
+          hit = true;
+          break;
+        }
+      }
     }
   }
 
