@@ -94,6 +94,17 @@ const ladders = [
 
 const keys = {};
 
+// Controllable Stroboscope & Shutter Disc state
+const strobe = {
+  shutterAngle: 0,
+  shutterSpeed: 2.5, // rad/s, adjustable with Q / E
+  flashAlpha: 0,
+  freezeTimer: 0,
+  freezeDuration: 2.5,
+  cooldown: 0,
+  safeAligned: false,
+};
+
 const player = {
   x: 160,
   y: 496,
@@ -231,10 +242,39 @@ function resizeCanvas() {
   canvas.height = Math.floor(CONFIG.LOGICAL_HEIGHT * dpr);
 }
 
+function isGearSafeForBoarding(gear) {
+  // Safe boarding position when gear spokes/platform align near horizontal (every 90 deg)
+  const step = Math.PI / 2;
+  const mod = ((gear.angle % step) + step) % step;
+  const dist = Math.min(mod, step - mod);
+  return dist < 0.28; // ~16 degrees tolerance
+}
+
+function triggerStrobeFlash() {
+  if (game.state !== GAME_STATES.PLAYING || strobe.cooldown > 0) {
+    return;
+  }
+  strobe.flashAlpha = 0.85;
+  strobe.freezeTimer = strobe.freezeDuration;
+  strobe.cooldown = 0.6;
+}
+
+canvas.addEventListener("mousedown", (event) => {
+  if (event.button === 0 && game.state === GAME_STATES.PLAYING) {
+    triggerStrobeFlash();
+  }
+});
+
 window.addEventListener("keydown", (event) => {
   keys[event.code] = true;
 
-  if (event.code === "Space" && game.state === GAME_STATES.GAME_OVER) {
+  if (event.code === "KeyF" && game.state === GAME_STATES.PLAYING) {
+    triggerStrobeFlash();
+  } else if (event.code === "KeyQ" && game.state === GAME_STATES.PLAYING) {
+    strobe.shutterSpeed = Math.max(0.5, strobe.shutterSpeed - 0.5);
+  } else if (event.code === "KeyE" && game.state === GAME_STATES.PLAYING) {
+    strobe.shutterSpeed = Math.min(6.0, strobe.shutterSpeed + 0.5);
+  } else if (event.code === "Space" && game.state === GAME_STATES.GAME_OVER) {
     setGameState(GAME_STATES.PLAYING);
   } else if (event.code === "KeyP" || event.code === "Escape") {
     if (game.state === GAME_STATES.PLAYING) {
@@ -611,6 +651,26 @@ function updatePlayer(dt) {
           break;
         }
       }
+
+      // Safe boarding on frozen, aligned gears
+      if (!player.onGround && strobe.freezeTimer > 0) {
+        for (const train of gearTrains) {
+          for (const gear of train.gears) {
+            if (!isGearSafeForBoarding(gear)) continue;
+            const topY = gear.y - gear.radius + 6;
+            const withinX =
+              player.x + player.width > gear.x - gear.radius * 0.7 &&
+              player.x < gear.x + gear.radius * 0.7;
+            if (withinX && prevBottom <= topY + 8 && newBottom >= topY) {
+              player.y = topY - player.height;
+              player.vy = 0;
+              player.onGround = true;
+              break;
+            }
+          }
+          if (player.onGround) break;
+        }
+      }
     }
 
     // Pit floor safety bound (just above water)
@@ -709,9 +769,10 @@ function drawGear(context, gear) {
   const innerR = gear.radius - toothDepth;
 
   // Gear teeth
-  context.fillStyle = gear.color;
-  context.strokeStyle = "#475569";
-  context.lineWidth = 1.5;
+  const isSafeFrozen = strobe.freezeTimer > 0 && isGearSafeForBoarding(gear);
+  context.fillStyle = isSafeFrozen ? "#0e7490" : gear.color;
+  context.strokeStyle = isSafeFrozen ? "#22d3ee" : "#475569";
+  context.lineWidth = isSafeFrozen ? 2.5 : 1.5;
   context.beginPath();
   for (let i = 0; i < gear.teeth; i++) {
     const a1 = (i * Math.PI * 2) / gear.teeth;
@@ -783,7 +844,77 @@ function drawFlywheel(context, fw) {
   context.restore();
 }
 
+function drawShutterDisc(context) {
+  const sx = 86;
+  const sy = 74;
+  const r = 34;
+
+  context.save();
+  context.translate(sx, sy);
+
+  // Outer housing
+  context.fillStyle = "rgba(15, 23, 42, 0.9)";
+  context.strokeStyle = strobe.freezeTimer > 0 ? CONFIG.ACCENT_CYAN : "#334155";
+  context.lineWidth = 2.5;
+  context.beginPath();
+  context.arc(0, 0, r + 6, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+
+  // Rotating slotted shutter disc
+  context.rotate(strobe.shutterAngle);
+  context.fillStyle = "#1e293b";
+  context.beginPath();
+  context.arc(0, 0, r, 0, Math.PI * 2);
+  context.fill();
+
+  // 4 shutter apertures
+  context.fillStyle = strobe.freezeTimer > 0 ? "#22d3ee" : "#f59e0b";
+  for (let i = 0; i < 4; i++) {
+    context.save();
+    context.rotate((i * Math.PI) / 2);
+    context.beginPath();
+    context.moveTo(8, -4);
+    context.lineTo(r - 4, -7);
+    context.lineTo(r - 4, 7);
+    context.lineTo(8, 4);
+    context.closePath();
+    context.fill();
+    context.restore();
+  }
+
+  context.restore();
+
+  // Shutter status label
+  context.fillStyle = CONFIG.TEXT_COLOR;
+  context.font = "bold 11px system-ui, sans-serif";
+  context.textAlign = "left";
+  context.textBaseline = "middle";
+  context.fillText(`SHUTTER: ${strobe.shutterSpeed.toFixed(1)} rad/s (Q/E)`, sx + 48, sy - 10);
+  context.fillStyle = strobe.freezeTimer > 0 ? CONFIG.ACCENT_CYAN : CONFIG.ACCENT_AMBER;
+  context.fillText(
+    strobe.freezeTimer > 0
+      ? `GEARS FROZEN: ${strobe.freezeTimer.toFixed(1)}s`
+      : "F / CLICK: STROBE FLASH",
+    sx + 48,
+    sy + 10
+  );
+}
+
+function drawStrobeFlash(context) {
+  if (strobe.flashAlpha <= 0.01) return;
+  context.save();
+  context.fillStyle = `rgba(186, 230, 253, ${strobe.flashAlpha * 0.55})`;
+  context.fillRect(0, 0, CONFIG.LOGICAL_WIDTH, CONFIG.LOGICAL_HEIGHT);
+  context.restore();
+}
+
 function updateMachinery(dt, speedMultiplier) {
+  // Freeze rotating machinery when strobe freeze is active
+  if (strobe.freezeTimer > 0) {
+    return;
+  }
+
   for (const turbine of turbines) {
     turbine.angle += turbine.speed * speedMultiplier * dt;
   }
@@ -808,6 +939,19 @@ function updateMachinery(dt, speedMultiplier) {
 
 function update(dt) {
   const speedMultiplier = 1 + (game.selectedLevel - 1) * 0.35;
+
+  // Update shutter disc & strobe timers
+  strobe.shutterAngle += strobe.shutterSpeed * dt;
+  if (strobe.flashAlpha > 0) {
+    strobe.flashAlpha = Math.max(0, strobe.flashAlpha - dt * 2.6);
+  }
+  if (strobe.freezeTimer > 0) {
+    strobe.freezeTimer = Math.max(0, strobe.freezeTimer - dt);
+  }
+  if (strobe.cooldown > 0) {
+    strobe.cooldown = Math.max(0, strobe.cooldown - dt);
+  }
+
   updateMachinery(dt, speedMultiplier);
 
   if (game.state === GAME_STATES.PLAYING) {
@@ -845,6 +989,8 @@ function render(context) {
 
   if (game.state !== GAME_STATES.MENU) {
     drawPlayer(context);
+    drawShutterDisc(context);
+    drawStrobeFlash(context);
   }
 
   // In-game / Paused / Game Over HUD placeholder
