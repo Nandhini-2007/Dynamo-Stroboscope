@@ -227,11 +227,33 @@ function updateSoundUI() {
 
 btnStart.addEventListener("click", () => {
   game.elapsedTime = 0;
+  game.tokensCollected = 0;
+  game.tokensLost = 0;
+  game.machineryPower = 0;
   player.x = 160;
   player.y = 496;
   player.vx = 0;
   player.vy = 0;
   player.isClimbing = false;
+  player.knockbackTimer = 0;
+  puzzle.step = 1;
+  puzzle.completed = false;
+  for (const p of blockedPassages) p.unlocked = false;
+  const startPositions = [
+    { x: 140, y: 204 },
+    { x: 1050, y: 204 },
+    { x: 640, y: 554 },
+    { x: 960, y: 524 },
+  ];
+  tokens.forEach((t, i) => {
+    t.x = startPositions[i].x;
+    t.y = startPositions[i].y;
+    t.vx = 0;
+    t.vy = 0;
+    t.collected = false;
+    t.lost = false;
+    t.onGround = true;
+  });
   setGameState(GAME_STATES.PLAYING);
 });
 
@@ -1458,6 +1480,17 @@ function drawPuzzleHUD(context) {
     ? "✔ SECTOR STABILIZED — ALL PUZZLES COMPLETE!"
     : puzzle.objectives[puzzle.step - 1];
   context.fillText(text, px, py + 13);
+
+  if (game.selectedLevel === 1 && !puzzle.completed) {
+    const hints = [
+      "Hint: Climb ladder (W/S), tune shutter (Q/E), press F/Click when top notch glows cyan",
+      "Hint: Ride moving platforms & grab glowing tokens before wind gusts push them off",
+      "Hint: Freeze Gear Train B in alignment to open GATE-B & collect remaining tokens",
+    ];
+    context.fillStyle = "#94a3b8";
+    context.font = "11px system-ui, sans-serif";
+    context.fillText(hints[puzzle.step - 1], px, py + 38);
+  }
   context.restore();
 }
 
