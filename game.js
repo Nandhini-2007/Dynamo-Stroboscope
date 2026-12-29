@@ -92,6 +92,20 @@ const ladders = [
   { x: 1030, yTop: 220, yBottom: 540, width: 32 },
 ];
 
+// Moving industrial shuttle platforms
+const movingPlatforms = [
+  { x: 500, y: 350, w: 120, h: 14, baseX: 500, baseY: 350, rangeX: 140, rangeY: 0, speed: 1.3, phase: 0, dx: 0, dy: 0 },
+  { x: 380, y: 245, w: 110, h: 14, baseX: 380, baseY: 245, rangeX: 0, rangeY: 75, speed: 1.6, phase: 1.2, dx: 0, dy: 0 },
+  { x: 790, y: 245, w: 110, h: 14, baseX: 790, baseY: 245, rangeX: 0, rangeY: 75, speed: 1.6, phase: 3.1, dx: 0, dy: 0 },
+];
+
+// Backspin torque spike state
+const torqueSpike = {
+  timer: 7.0,        // Countdown to next spike
+  activeTimer: 0,    // Duration of active backspin
+  duration: 3.0,
+};
+
 const keys = {};
 
 // Controllable Stroboscope & Shutter Disc state
@@ -695,7 +709,22 @@ function updatePlayer(dt) {
         }
       }
 
-      // Safe boarding on frozen, aligned gears
+      // Moving platforms collision (with carry)
+      if (!player.onGround) {
+        for (const mp of movingPlatforms) {
+          const withinX =
+            player.x + player.width > mp.x + 4 && player.x < mp.x + mp.w - 4;
+          if (withinX && prevBottom <= mp.y + 8 && newBottom >= mp.y) {
+            player.y = mp.y - player.height;
+            player.x += mp.dx;
+            player.vy = 0;
+            player.onGround = true;
+            break;
+          }
+        }
+      }
+
+      // Safe boarding on frozen, aligned gears & flywheels
       if (!player.onGround && strobe.freezeTimer > 0) {
         for (const train of gearTrains) {
           for (const gear of train.gears) {
@@ -712,6 +741,21 @@ function updatePlayer(dt) {
             }
           }
           if (player.onGround) break;
+        }
+
+        if (!player.onGround) {
+          for (const fw of flywheels) {
+            const topY = fw.y - fw.radius + 4;
+            const withinX =
+              player.x + player.width > fw.x - fw.radius * 0.75 &&
+              player.x < fw.x + fw.radius * 0.75;
+            if (withinX && prevBottom <= topY + 8 && newBottom >= topY) {
+              player.y = topY - player.height;
+              player.vy = 0;
+              player.onGround = true;
+              break;
+            }
+          }
         }
       }
     }
@@ -993,14 +1037,66 @@ function drawStrobeFlash(context) {
   context.restore();
 }
 
+function drawMovingPlatforms(context) {
+  const isDestabilized = torqueSpike.activeTimer > 0;
+  for (const mp of movingPlatforms) {
+    context.save();
+    if (isDestabilized) {
+      // Visual jitter during backspin torque spike
+      context.translate(0, Math.sin(game.elapsedTime * 45 + mp.phase) * 2.5);
+    }
+
+    context.fillStyle = isDestabilized ? "#3b1d26" : "#1e293b";
+    context.fillRect(mp.x, mp.y, mp.w, mp.h);
+
+    context.fillStyle = isDestabilized ? "#ef4444" : CONFIG.ACCENT_CYAN;
+    context.fillRect(mp.x, mp.y, mp.w, 4);
+
+    // Thruster/rail indicator nodes
+    context.fillStyle = isDestabilized ? "#ef4444" : "#38bdf8";
+    context.fillRect(mp.x + 6, mp.y + mp.h - 4, 12, 3);
+    context.fillRect(mp.x + mp.w - 18, mp.y + mp.h - 4, 12, 3);
+
+    context.restore();
+  }
+}
+
+function updateMovingPlatforms(dt, time) {
+  const destabilizeSpeed = torqueSpike.activeTimer > 0 ? 1.85 : 1.0;
+  for (const mp of movingPlatforms) {
+    const prevX = mp.x;
+    const prevY = mp.y;
+    mp.phase += mp.speed * destabilizeSpeed * dt;
+    mp.x = mp.baseX + Math.sin(mp.phase) * mp.rangeX;
+    mp.y = mp.baseY + Math.sin(mp.phase) * mp.rangeY;
+    mp.dx = mp.x - prevX;
+    mp.dy = mp.y - prevY;
+  }
+}
+
+function updateTorqueSpike(dt) {
+  if (torqueSpike.activeTimer > 0) {
+    torqueSpike.activeTimer = Math.max(0, torqueSpike.activeTimer - dt);
+  } else {
+    torqueSpike.timer -= dt;
+    if (torqueSpike.timer <= 0) {
+      torqueSpike.activeTimer = torqueSpike.duration;
+      torqueSpike.timer = 9.0 + Math.random() * 4.0;
+    }
+  }
+}
+
 function updateMachinery(dt, speedMultiplier) {
   // Freeze rotating machinery when strobe freeze is active
   if (strobe.freezeTimer > 0) {
     return;
   }
 
+  // Backspin torque spike reverses gear & flywheel movement
+  const dirMult = torqueSpike.activeTimer > 0 ? -1.4 : 1.0;
+
   for (const turbine of turbines) {
-    turbine.angle += turbine.speed * speedMultiplier * dt;
+    turbine.angle += turbine.speed * speedMultiplier * dirMult * dt;
   }
 
   // Synchronized gear trains: each gear's speed is inversely proportional to its tooth count
@@ -1008,12 +1104,12 @@ function updateMachinery(dt, speedMultiplier) {
     const firstTeeth = train.gears[0].teeth;
     for (const gear of train.gears) {
       const ratio = firstTeeth / gear.teeth;
-      gear.angle += train.baseSpeed * gear.dir * ratio * speedMultiplier * dt;
+      gear.angle += train.baseSpeed * gear.dir * ratio * speedMultiplier * dirMult * dt;
     }
   }
 
   for (const fw of flywheels) {
-    fw.angle += fw.speed * speedMultiplier * dt;
+    fw.angle += fw.speed * speedMultiplier * dirMult * dt;
   }
 }
 
@@ -1043,6 +1139,8 @@ function update(dt) {
     strobe.feedbackTimer = Math.max(0, strobe.feedbackTimer - dt);
   }
 
+  updateTorqueSpike(dt);
+  updateMovingPlatforms(dt, game.elapsedTime);
   updateMachinery(dt, speedMultiplier);
 
   if (game.state === GAME_STATES.PLAYING) {
@@ -1076,12 +1174,24 @@ function render(context) {
 
   drawLadders(context);
   drawMetalPlatforms(context);
+  drawMovingPlatforms(context);
   drawWarningLights(context, game.elapsedTime);
 
   if (game.state !== GAME_STATES.MENU) {
     drawPlayer(context);
     drawShutterDisc(context);
     drawStrobeFlash(context);
+
+    if (torqueSpike.activeTimer > 0) {
+      context.fillStyle = "rgba(239, 68, 68, 0.9)";
+      context.font = "bold 16px system-ui, sans-serif";
+      context.textAlign = "center";
+      context.fillText(
+        `⚠ BACKSPIN TORQUE SPIKE (${torqueSpike.activeTimer.toFixed(1)}s) — GEARS REVERSED`,
+        CONFIG.LOGICAL_WIDTH / 2,
+        78
+      );
+    }
   }
 
   // In-game / Paused / Game Over HUD placeholder
