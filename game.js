@@ -44,6 +44,33 @@ const turbines = [
   { x: 1020, y: 480, radius: 68, blades: 8, angle: 1.1, speed: -2.1, color: "#1a2230", isMain: false },
 ];
 
+// Interconnected gear trains (synchronized by tooth ratios & alternating directions)
+const gearTrains = [
+  {
+    baseSpeed: 1.1,
+    gears: [
+      { x: 155, y: 310, radius: 46, teeth: 14, angle: 0, dir: 1, color: "#283548" },
+      { x: 235, y: 310, radius: 30, teeth: 9, angle: 0.25, dir: -1, color: "#334155" },
+      { x: 295, y: 355, radius: 40, teeth: 12, angle: 0.1, dir: 1, color: "#1e293b" },
+    ],
+  },
+  {
+    baseSpeed: -1.35,
+    gears: [
+      { x: 1125, y: 310, radius: 48, teeth: 16, angle: 0, dir: 1, color: "#283548" },
+      { x: 1042, y: 310, radius: 32, teeth: 10, angle: 0.3, dir: -1, color: "#334155" },
+      { x: 982, y: 358, radius: 38, teeth: 12, angle: 0.15, dir: 1, color: "#1e293b" },
+    ],
+  },
+];
+
+// Spinning flywheels with different sizes, speeds, directions & timing marks
+const flywheels = [
+  { x: 455, y: 425, radius: 56, spokes: 6, angle: 0, speed: 2.2, rimColor: "#334155", markColor: "#38bdf8" },
+  { x: 825, y: 425, radius: 56, spokes: 6, angle: Math.PI / 6, speed: -2.2, rimColor: "#334155", markColor: "#f59e0b" },
+  { x: 640, y: 265, radius: 42, spokes: 4, angle: 0, speed: 3.1, rimColor: "#475569", markColor: "#f59e0b" },
+];
+
 const warningLights = [
   { x: 170, y: 205, color: "#f59e0b", phase: 0 },
   { x: 1110, y: 205, color: "#ef4444", phase: Math.PI },
@@ -673,15 +700,115 @@ function drawPlayer(context) {
   context.restore();
 }
 
+function drawGear(context, gear) {
+  context.save();
+  context.translate(gear.x, gear.y);
+  context.rotate(gear.angle);
+
+  const toothDepth = 7;
+  const innerR = gear.radius - toothDepth;
+
+  // Gear teeth
+  context.fillStyle = gear.color;
+  context.strokeStyle = "#475569";
+  context.lineWidth = 1.5;
+  context.beginPath();
+  for (let i = 0; i < gear.teeth; i++) {
+    const a1 = (i * Math.PI * 2) / gear.teeth;
+    const a2 = ((i + 0.35) * Math.PI * 2) / gear.teeth;
+    const a3 = ((i + 0.5) * Math.PI * 2) / gear.teeth;
+    const a4 = ((i + 0.85) * Math.PI * 2) / gear.teeth;
+
+    if (i === 0) context.moveTo(Math.cos(a1) * innerR, Math.sin(a1) * innerR);
+    else context.lineTo(Math.cos(a1) * innerR, Math.sin(a1) * innerR);
+
+    context.lineTo(Math.cos(a2) * gear.radius, Math.sin(a2) * gear.radius);
+    context.lineTo(Math.cos(a3) * gear.radius, Math.sin(a3) * gear.radius);
+    context.lineTo(Math.cos(a4) * innerR, Math.sin(a4) * innerR);
+  }
+  context.closePath();
+  context.fill();
+  context.stroke();
+
+  // Inner cutout ring & axle
+  context.fillStyle = "#0f172a";
+  context.beginPath();
+  context.arc(0, 0, innerR * 0.45, 0, Math.PI * 2);
+  context.fill();
+
+  context.fillStyle = CONFIG.ACCENT_AMBER;
+  context.beginPath();
+  context.arc(0, 0, 5, 0, Math.PI * 2);
+  context.fill();
+
+  context.restore();
+}
+
+function drawFlywheel(context, fw) {
+  context.save();
+  context.translate(fw.x, fw.y);
+  context.rotate(fw.angle);
+
+  // Heavy outer rim
+  context.strokeStyle = fw.rimColor;
+  context.lineWidth = 10;
+  context.beginPath();
+  context.arc(0, 0, fw.radius, 0, Math.PI * 2);
+  context.stroke();
+
+  // Spokes
+  context.strokeStyle = "#475569";
+  context.lineWidth = 4;
+  for (let i = 0; i < fw.spokes; i++) {
+    const a = (i * Math.PI * 2) / fw.spokes;
+    context.beginPath();
+    context.moveTo(0, 0);
+    context.lineTo(Math.cos(a) * (fw.radius - 4), Math.sin(a) * (fw.radius - 4));
+    context.stroke();
+  }
+
+  // Timing / strobe reference marker on rim
+  context.fillStyle = fw.markColor;
+  context.fillRect(fw.radius - 8, -4, 10, 8);
+
+  // Center hub
+  context.fillStyle = "#1e293b";
+  context.strokeStyle = fw.markColor;
+  context.lineWidth = 2.5;
+  context.beginPath();
+  context.arc(0, 0, 12, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+
+  context.restore();
+}
+
+function updateMachinery(dt, speedMultiplier) {
+  for (const turbine of turbines) {
+    turbine.angle += turbine.speed * speedMultiplier * dt;
+  }
+
+  // Synchronized gear trains: each gear's speed is inversely proportional to its tooth count
+  for (const train of gearTrains) {
+    const firstTeeth = train.gears[0].teeth;
+    for (const gear of train.gears) {
+      const ratio = firstTeeth / gear.teeth;
+      gear.angle += train.baseSpeed * gear.dir * ratio * speedMultiplier * dt;
+    }
+  }
+
+  for (const fw of flywheels) {
+    fw.angle += fw.speed * speedMultiplier * dt;
+  }
+}
+
 // ============================================================================
 // Scalable Game Loop (Update & Render)
 // ============================================================================
 
 function update(dt) {
   const speedMultiplier = 1 + (game.selectedLevel - 1) * 0.35;
-  for (const turbine of turbines) {
-    turbine.angle += turbine.speed * speedMultiplier * dt;
-  }
+  updateMachinery(dt, speedMultiplier);
 
   if (game.state === GAME_STATES.PLAYING) {
     game.elapsedTime += dt;
@@ -697,6 +824,16 @@ function render(context) {
   drawWaterChannels(context, game.elapsedTime);
   drawPipes(context);
   drawGeneratorAssembly(context);
+
+  for (const train of gearTrains) {
+    for (const gear of train.gears) {
+      drawGear(context, gear);
+    }
+  }
+
+  for (const fw of flywheels) {
+    drawFlywheel(context, fw);
+  }
 
   for (const turbine of turbines) {
     drawTurbine(context, turbine);
