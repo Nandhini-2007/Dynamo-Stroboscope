@@ -51,6 +51,40 @@ const warningLights = [
   { x: 765, y: 155, color: "#f59e0b", phase: 2.4 },
 ];
 
+// Shared platform & ladder geometry for rendering and collision
+const platforms = [
+  { x: 40, y: 220, w: 340, h: 16 },
+  { x: 900, y: 220, w: 340, h: 16 },
+  { x: 80, y: 540, w: 360, h: 16 },
+  { x: 840, y: 540, w: 360, h: 16 },
+  { x: 440, y: 570, w: 400, h: 16 }, // Lower central catwalk above water
+];
+
+const ladders = [
+  { x: 220, yTop: 220, yBottom: 540, width: 32 },
+  { x: 1030, yTop: 220, yBottom: 540, width: 32 },
+];
+
+const keys = {};
+
+const player = {
+  x: 160,
+  y: 496,
+  width: 28,
+  height: 44,
+  vx: 0,
+  vy: 0,
+  speed: 280,
+  climbSpeed: 190,
+  jumpForce: -560,
+  gravity: 1350,
+  facing: 1,
+  onGround: false,
+  isClimbing: false,
+  state: "IDLE",
+  animTime: 0,
+};
+
 // ============================================================================
 // DOM Elements (Main Menu)
 // ============================================================================
@@ -99,6 +133,11 @@ function updateSoundUI() {
 
 btnStart.addEventListener("click", () => {
   game.elapsedTime = 0;
+  player.x = 160;
+  player.y = 496;
+  player.vx = 0;
+  player.vy = 0;
+  player.isClimbing = false;
   setGameState(GAME_STATES.PLAYING);
 });
 
@@ -166,6 +205,8 @@ function resizeCanvas() {
 }
 
 window.addEventListener("keydown", (event) => {
+  keys[event.code] = true;
+
   if (event.code === "Space" && game.state === GAME_STATES.GAME_OVER) {
     setGameState(GAME_STATES.PLAYING);
   } else if (event.code === "KeyP" || event.code === "Escape") {
@@ -177,6 +218,10 @@ window.addEventListener("keydown", (event) => {
   } else if (event.code === "KeyM" && game.state === GAME_STATES.PAUSED) {
     setGameState(GAME_STATES.MENU);
   }
+});
+
+window.addEventListener("keyup", (event) => {
+  keys[event.code] = false;
 });
 
 window.addEventListener("resize", resizeCanvas);
@@ -374,13 +419,6 @@ function drawTurbine(context, turbine) {
 }
 
 function drawMetalPlatforms(context) {
-  const platforms = [
-    { x: 40, y: 220, w: 340, h: 16 },
-    { x: 900, y: 220, w: 340, h: 16 },
-    { x: 80, y: 540, w: 360, h: 16 },
-    { x: 840, y: 540, w: 360, h: 16 },
-  ];
-
   for (const plat of platforms) {
     // Platform deck
     context.fillStyle = "#1e293b";
@@ -401,6 +439,30 @@ function drawMetalPlatforms(context) {
       context.lineTo(rx, plat.y - 28);
     }
     context.stroke();
+  }
+}
+
+function drawLadders(context) {
+  for (const lad of ladders) {
+    context.strokeStyle = "#64748b";
+    context.lineWidth = 3;
+
+    // Side rails
+    context.beginPath();
+    context.moveTo(lad.x, lad.yTop);
+    context.lineTo(lad.x, lad.yBottom);
+    context.moveTo(lad.x + lad.width, lad.yTop);
+    context.lineTo(lad.x + lad.width, lad.yBottom);
+    context.stroke();
+
+    // Rungs
+    context.lineWidth = 2;
+    for (let ry = lad.yTop + 16; ry < lad.yBottom; ry += 20) {
+      context.beginPath();
+      context.moveTo(lad.x, ry);
+      context.lineTo(lad.x + lad.width, ry);
+      context.stroke();
+    }
   }
 }
 
@@ -430,6 +492,188 @@ function drawWarningLights(context, time) {
 }
 
 // ============================================================================
+// Player Physics, Collision & Responsive Animation
+// ============================================================================
+
+function getOverlappingLadder() {
+  const pxCenter = player.x + player.width / 2;
+  const pBottom = player.y + player.height;
+  return ladders.find(
+    (l) =>
+      pxCenter >= l.x - 6 &&
+      pxCenter <= l.x + l.width + 6 &&
+      pBottom >= l.yTop &&
+      player.y <= l.yBottom
+  );
+}
+
+function updatePlayer(dt) {
+  const moveLeft = keys["ArrowLeft"] || keys["KeyA"];
+  const moveRight = keys["ArrowRight"] || keys["KeyD"];
+  const moveUp = keys["ArrowUp"] || keys["KeyW"];
+  const moveDown = keys["ArrowDown"] || keys["KeyS"];
+  const jumpPressed = keys["Space"] || keys["ArrowUp"] || keys["KeyW"];
+
+  // Smooth horizontal movement
+  let targetVx = 0;
+  if (moveLeft) {
+    targetVx -= player.speed;
+    player.facing = -1;
+  }
+  if (moveRight) {
+    targetVx += player.speed;
+    player.facing = 1;
+  }
+  const accel = player.onGround ? 18 : 10;
+  player.vx += (targetVx - player.vx) * Math.min(1, accel * dt);
+
+  const ladder = getOverlappingLadder();
+
+  // Start climbing if pressing up/down on a ladder
+  if (ladder && (moveUp || moveDown)) {
+    player.isClimbing = true;
+    player.onGround = false;
+    player.vx = 0;
+    player.x = ladder.x + ladder.width / 2 - player.width / 2;
+  } else if (!ladder) {
+    player.isClimbing = false;
+  }
+
+  if (player.isClimbing) {
+    player.vy = 0;
+    if (moveUp) player.vy = -player.climbSpeed;
+    if (moveDown) player.vy = player.climbSpeed;
+    player.y += player.vy * dt;
+
+    // Exit ladder at top or bottom
+    if (player.y + player.height <= ladder.yTop) {
+      player.y = ladder.yTop - player.height;
+      player.isClimbing = false;
+      player.onGround = true;
+    } else if (player.y + player.height >= ladder.yBottom) {
+      player.y = ladder.yBottom - player.height;
+      player.isClimbing = false;
+      player.onGround = true;
+    }
+  } else {
+    // Jump
+    if (jumpPressed && player.onGround) {
+      player.vy = player.jumpForce;
+      player.onGround = false;
+    }
+
+    // Gravity & falling
+    player.vy += player.gravity * dt;
+    player.x += player.vx * dt;
+
+    const prevBottom = player.y + player.height;
+    player.y += player.vy * dt;
+    const newBottom = player.y + player.height;
+
+    player.onGround = false;
+
+    // Platform top collision (landing when falling)
+    if (player.vy >= 0) {
+      for (const plat of platforms) {
+        const withinX =
+          player.x + player.width > plat.x + 4 && player.x < plat.x + plat.w - 4;
+        if (withinX && prevBottom <= plat.y + 6 && newBottom >= plat.y) {
+          player.y = plat.y - player.height;
+          player.vy = 0;
+          player.onGround = true;
+          break;
+        }
+      }
+    }
+
+    // Pit floor safety bound (just above water)
+    if (player.y + player.height > 585) {
+      player.y = 585 - player.height;
+      player.vy = 0;
+      player.onGround = true;
+    }
+  }
+
+  // Horizontal screen bounds
+  player.x = Math.max(16, Math.min(CONFIG.LOGICAL_WIDTH - player.width - 16, player.x));
+
+  // Animation state
+  if (player.isClimbing) {
+    player.state = "CLIMB";
+    if (Math.abs(player.vy) > 5) player.animTime += dt * 8;
+  } else if (!player.onGround) {
+    player.state = player.vy < 0 ? "JUMP" : "FALL";
+    player.animTime += dt * 4;
+  } else if (Math.abs(player.vx) > 20) {
+    player.state = "RUN";
+    player.animTime += dt * 12;
+  } else {
+    player.state = "IDLE";
+    player.animTime += dt * 2.5;
+  }
+}
+
+function drawPlayer(context) {
+  const cx = player.x + player.width / 2;
+  const cy = player.y + player.height / 2;
+  const bob = player.state === "IDLE" ? Math.sin(player.animTime) * 1.5 : 0;
+  const swing =
+    player.state === "RUN" || player.state === "CLIMB"
+      ? Math.sin(player.animTime) * 7
+      : 0;
+
+  context.save();
+  context.translate(cx, cy + bob);
+  context.scale(player.facing, 1);
+
+  // Legs
+  context.strokeStyle = "#334155";
+  context.lineWidth = 5;
+  context.lineCap = "round";
+  const legSpread = player.state === "JUMP" ? 5 : player.state === "FALL" ? 7 : swing;
+  context.beginPath();
+  context.moveTo(-4, 6);
+  context.lineTo(-4 - legSpread * 0.6, 20);
+  context.moveTo(4, 6);
+  context.lineTo(4 + legSpread * 0.6, 20);
+  context.stroke();
+
+  // Torso (high-vis industrial vest)
+  context.fillStyle = "#f59e0b";
+  context.fillRect(-9, -10, 18, 18);
+  context.fillStyle = "#1e293b";
+  context.fillRect(-9, 2, 18, 6);
+
+  // Arm
+  context.strokeStyle = "#94a3b8";
+  context.lineWidth = 4;
+  const armOffset = player.state === "CLIMB" ? -swing : player.state === "JUMP" ? -8 : swing * 0.7;
+  context.beginPath();
+  context.moveTo(0, -6);
+  context.lineTo(6 + armOffset * 0.5, 6 + (player.state === "JUMP" ? -8 : 0));
+  context.stroke();
+
+  // Head & Hard Hat
+  context.fillStyle = "#e2e8f0";
+  context.beginPath();
+  context.arc(0, -16, 7, 0, Math.PI * 2);
+  context.fill();
+
+  // Hard hat dome
+  context.fillStyle = "#38bdf8";
+  context.beginPath();
+  context.arc(0, -18, 8, Math.PI, 0);
+  context.fill();
+  context.fillRect(-9, -18, 20, 3);
+
+  // Glowing visor/headlamp
+  context.fillStyle = "#fef08a";
+  context.fillRect(5, -20, 4, 3);
+
+  context.restore();
+}
+
+// ============================================================================
 // Scalable Game Loop (Update & Render)
 // ============================================================================
 
@@ -439,7 +683,10 @@ function update(dt) {
     turbine.angle += turbine.speed * speedMultiplier * dt;
   }
 
-  game.elapsedTime += dt;
+  if (game.state === GAME_STATES.PLAYING) {
+    game.elapsedTime += dt;
+    updatePlayer(dt);
+  }
 }
 
 function render(context) {
@@ -455,8 +702,13 @@ function render(context) {
     drawTurbine(context, turbine);
   }
 
+  drawLadders(context);
   drawMetalPlatforms(context);
   drawWarningLights(context, game.elapsedTime);
+
+  if (game.state !== GAME_STATES.MENU) {
+    drawPlayer(context);
+  }
 
   // In-game / Paused / Game Over HUD placeholder
   if (game.state !== GAME_STATES.MENU) {
