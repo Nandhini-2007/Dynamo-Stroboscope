@@ -147,7 +147,12 @@ const tokens = [
 
 const keys = {};
 
-// Controllable Stroboscope & Shutter Disc state
+// Multiple independently controlled stroboscope assemblies (Nodes A, B, C)
+const strobeNodes = [
+  { id: "NODE-A", key: "1", target: "Gear Train A", shutterAngle: 0, shutterSpeed: 2.3, freezeTimer: 0, cooldown: 0, maxCooldown: 0.8 },
+  { id: "NODE-B", key: "2", target: "Gear Train B", shutterAngle: 1.1, shutterSpeed: 2.8, freezeTimer: 0, cooldown: 0, maxCooldown: 0.8 },
+  { id: "NODE-C", key: "3", target: "Flywheels", shutterAngle: 2.2, shutterSpeed: 3.3, freezeTimer: 0, cooldown: 0, maxCooldown: 0.8 },
+];
 const strobe = {
   shutterAngle: 0,
   shutterSpeed: 2.5, // rad/s, adjustable with Q / E
@@ -436,6 +441,39 @@ function getShutterSyncQuality() {
   return "DESYNC";
 }
 
+function triggerNodeFlash(nodeIndex) {
+  const node = strobeNodes[nodeIndex];
+  if (!node || game.state !== GAME_STATES.PLAYING || node.cooldown > 0) {
+    return;
+  }
+
+  const step = Math.PI / 2;
+  const mod = ((node.shutterAngle % step) + step) % step;
+  const dist = Math.min(mod, step - mod);
+  const quality = dist < 0.16 ? "PERFECT" : dist < 0.34 ? "GOOD" : "DESYNC";
+
+  strobe.feedbackTimer = 1.4;
+  if (quality === "PERFECT" || quality === "GOOD") {
+    node.freezeTimer = quality === "PERFECT" ? 2.8 : 2.0;
+    node.maxCooldown = quality === "PERFECT" ? 0.5 : 0.8;
+    node.cooldown = node.maxCooldown;
+    strobe.flashAlpha = 0.75;
+    strobe.flashColor = "186, 230, 253";
+    strobe.feedbackText = `${node.id} ${quality}!`;
+    strobe.feedbackColor = "#22d3ee";
+    checkPassageUnlock();
+  } else {
+    node.freezeTimer = 0;
+    node.maxCooldown = 1.6;
+    node.cooldown = 1.6;
+    strobe.flashAlpha = 0.55;
+    strobe.flashColor = "239, 68, 68";
+    strobe.surgeTimer = 2.0;
+    strobe.feedbackText = `${node.id} DESYNC! SURGE`;
+    strobe.feedbackColor = "#ef4444";
+  }
+}
+
 function triggerStrobeFlash() {
   if (game.state !== GAME_STATES.PLAYING || strobe.cooldown > 0) {
     return;
@@ -476,6 +514,8 @@ function triggerStrobeFlash() {
   }
 }
 
+function triggerStrobeFlash() {
+
 canvas.addEventListener("mousedown", (event) => {
   if (event.button === 0 && game.state === GAME_STATES.PLAYING) {
     triggerStrobeFlash();
@@ -487,6 +527,12 @@ window.addEventListener("keydown", (event) => {
 
   if (event.code === "KeyF" && game.state === GAME_STATES.PLAYING) {
     triggerStrobeFlash();
+  } else if (event.code === "Digit1" && game.state === GAME_STATES.PLAYING) {
+    triggerNodeFlash(0);
+  } else if (event.code === "Digit2" && game.state === GAME_STATES.PLAYING) {
+    triggerNodeFlash(1);
+  } else if (event.code === "Digit3" && game.state === GAME_STATES.PLAYING) {
+    triggerNodeFlash(2);
   } else if (event.code === "KeyQ" && game.state === GAME_STATES.PLAYING) {
     strobe.shutterSpeed = Math.max(0.5, strobe.shutterSpeed - 0.5);
   } else if (event.code === "KeyE" && game.state === GAME_STATES.PLAYING) {
@@ -1590,30 +1636,59 @@ function updateTorqueSpike(dt) {
 }
 
 function updateMachinery(dt, speedMultiplier) {
-  // Freeze rotating machinery when strobe freeze is active
-  if (strobe.freezeTimer > 0) {
-    return;
-  }
-
   // Backspin torque spike reverses gear & flywheel movement
   const dirMult = torqueSpike.activeTimer > 0 ? -1.4 : 1.0;
 
-  for (const turbine of turbines) {
-    turbine.angle += turbine.speed * speedMultiplier * dirMult * dt;
+  // Turbines & flywheels controlled by global strobe OR NODE-C
+  if (strobe.freezeTimer <= 0 && strobeNodes[2].freezeTimer <= 0) {
+    for (const turbine of turbines) {
+      turbine.angle += turbine.speed * speedMultiplier * dirMult * dt;
+    }
+    for (const fw of flywheels) {
+      fw.angle += fw.speed * speedMultiplier * dirMult * dt;
+    }
   }
 
-  // Synchronized gear trains: each gear's speed is inversely proportional to its tooth count
-  for (const train of gearTrains) {
+  // Synchronized gear trains controlled by global strobe OR NODE-A / NODE-B
+  gearTrains.forEach((train, idx) => {
+    if (strobe.freezeTimer > 0 || strobeNodes[idx].freezeTimer > 0) return;
     const firstTeeth = train.gears[0].teeth;
     for (const gear of train.gears) {
       const ratio = firstTeeth / gear.teeth;
       gear.angle += train.baseSpeed * gear.dir * ratio * speedMultiplier * dirMult * dt;
     }
-  }
+  });
+}
 
-  for (const fw of flywheels) {
-    fw.angle += fw.speed * speedMultiplier * dirMult * dt;
-  }
+function drawStrobeNodesHUD(context) {
+  const startX = 24;
+  const y = 122;
+
+  context.save();
+  strobeNodes.forEach((node, i) => {
+    const x = startX + i * 110;
+    const isFrozen = node.freezeTimer > 0;
+    context.fillStyle = "rgba(15, 23, 42, 0.85)";
+    context.strokeStyle = isFrozen ? "#22d3ee" : "#334155";
+    context.lineWidth = 1.5;
+    context.fillRect(x, y, 102, 34);
+    context.strokeRect(x, y, 102, 34);
+
+    context.fillStyle = isFrozen ? "#22d3ee" : CONFIG.TEXT_COLOR;
+    context.font = "bold 10px system-ui, sans-serif";
+    context.textAlign = "left";
+    context.textBaseline = "middle";
+    context.fillText(`[${node.key}] ${node.id}`, x + 8, y + 11);
+
+    context.fillStyle = isFrozen ? "#4ade80" : "#94a3b8";
+    context.font = "10px system-ui, sans-serif";
+    context.fillText(
+      isFrozen ? `FROZEN ${node.freezeTimer.toFixed(1)}s` : node.target,
+      x + 8,
+      y + 24
+    );
+  });
+  context.restore();
 }
 
 // ============================================================================
@@ -1640,6 +1715,12 @@ function update(dt) {
   }
   if (strobe.feedbackTimer > 0) {
     strobe.feedbackTimer = Math.max(0, strobe.feedbackTimer - dt);
+  }
+
+  for (const node of strobeNodes) {
+    node.shutterAngle += node.shutterSpeed * dt;
+    if (node.freezeTimer > 0) node.freezeTimer = Math.max(0, node.freezeTimer - dt);
+    if (node.cooldown > 0) node.cooldown = Math.max(0, node.cooldown - dt);
   }
 
   updateTorqueSpike(dt);
@@ -1692,6 +1773,7 @@ function render(context) {
   if (game.state !== GAME_STATES.MENU) {
     drawPlayer(context);
     drawShutterDisc(context);
+    drawStrobeNodesHUD(context);
     drawWindHUD(context);
     drawPuzzleHUD(context);
     drawStrobeFlash(context);
